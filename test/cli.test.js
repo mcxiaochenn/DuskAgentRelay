@@ -8,6 +8,7 @@ import { PROJECT_ROOT, startRelay } from '../src/server.js';
 import { silentLogger, waitUntil, withRelay } from './helpers.js';
 
 function spawnWithFiles(args, { cwd = PROJECT_ROOT, input = '', env = process.env } = {}) {
+  fs.mkdirSync(path.join(PROJECT_ROOT, '.data'), { recursive: true });
   const dir = fs.mkdtempSync(path.join(PROJECT_ROOT, '.data', 'spawn-'));
   const inPath = path.join(dir, 'stdin.txt');
   const outPath = path.join(dir, 'stdout.txt');
@@ -32,6 +33,7 @@ test('CLI launcher: --help, --demo startup on an ephemeral port, graceful stop a
   assert.match(fs.readFileSync(help.outPath, 'utf8'), /--demo/);
   fs.rmSync(help.dir, { recursive: true, force: true });
 
+  fs.mkdirSync(path.join(PROJECT_ROOT, '.data'), { recursive: true });
   const dataDir = fs.mkdtempSync(path.join(PROJECT_ROOT, '.data', 'cli-relay-'));
   const run = spawnWithFiles(['bin/dusk-agent-relay.js', '--demo', '--port', '0', '--data-dir', dataDir]);
   try {
