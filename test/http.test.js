@@ -35,7 +35,7 @@ test('HTTP + WS: Vite SPA, chat REST flow, seeded breaker, realtime events and s
   assert.ok([403, 404].includes((await jsonRequest(relay.url + '/..%2Fpackage.json')).status));
 
   let boot = await (await jsonRequest(relay.url + '/api/bootstrap')).json();
-  assert.equal(boot.app.version, '0.2.0');
+  assert.equal(boot.app.version, '0.1.0');
   assert.equal(boot.app.rootDir, PROJECT_ROOT);
   assert.ok(boot.app.shimEntryPath.endsWith('relay-shim.js'));
   assert.deepEqual(boot.rooms.map((room) => room.id), ['general']);

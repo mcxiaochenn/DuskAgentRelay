@@ -1,10 +1,11 @@
 export const APP_NAME = 'DuskAgentRelay';
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.1.0';
 export const PACKAGE_NAME = 'dusk-agent-relay';
 
 export const HUMAN_ID = 'human';
 export const SYSTEM_ID = 'system';
-export const RESERVED_AGENT_IDS = new Set([HUMAN_ID, SYSTEM_ID]);
+export const RELAY_ID = 'relay';
+export const RESERVED_AGENT_IDS = new Set([HUMAN_ID, SYSTEM_ID, RELAY_ID]);
 
 export const DEFAULT_PORT = 17420;
 export const DEFAULT_HOST = '127.0.0.1';
@@ -41,5 +42,6 @@ export const LIMITS = {
   outputTail: 8_192,
   search: 100,
   readLimit: 100,
+  readMaxChars: 60_000,
   messagesPage: 100,
 };

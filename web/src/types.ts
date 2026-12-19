@@ -8,6 +8,8 @@ export interface AppInfo {
   port: number;
   url: string;
   nodePath: string;
+  executablePath?: string;
+  isPackaged?: boolean;
   shimEntryPath: string;
   shimCommandPath: string;
 }
@@ -72,6 +74,7 @@ export interface Message {
 export interface RoomMessagesResponse {
   room: RoomInfo;
   messages: Message[];
+  hasMore?: boolean;
 }
 
 export interface TriggerConfig {
@@ -152,7 +155,6 @@ export type StreamEvent =
   | { type: 'message.created'; roomId: string; messageId?: number }
   | { type: 'room.changed'; roomId: string }
   | { type: 'room.read'; roomId: string; agentId: string }
-  | { type: 'room.deleted'; roomId: string }
   | { type: 'agent.changed'; agentId: string }
   | { type: 'trigger.changed'; agentId: string }
   | { type: 'trigger.log'; logId: number; roomId: string; messageId?: number; status: string }

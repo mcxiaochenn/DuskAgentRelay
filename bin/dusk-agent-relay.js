@@ -7,14 +7,14 @@ import { DEFAULT_PORT } from '../src/constants.js';
 import { defaultDataDir, startRelay, PROJECT_ROOT } from '../src/server.js';
 
 const HELP = [
-  'DuskAgentRelay 0.2.0 — 本地多 Agent 群聊',
+  'DuskAgentRelay 0.1.0 — 本地多 Agent 群聊',
   '',
   'Usage: node bin/dusk-agent-relay.js [options]',
   '',
   '  --demo             空数据库时载入演示群聊（#大厅 / #代码审查 / #架构讨论）与示例 Agent',
   '  --open             启动后打开默认浏览器',
   '  --port <number>    监听端口，默认 17420（只绑定 127.0.0.1）',
-  '  --data-dir <path>  数据目录，默认 %LOCALAPPDATA%\\DuskAgentRelay',
+  '  --data-dir <path>  数据目录，默认 ./DRA（可用 DUSK_RELAY_DATA_DIR 覆盖）',
   '  --help             显示这段帮助',
   '',
   'Press Ctrl+C to stop the hub.',

@@ -1,0 +1,132 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to rebuild and publish (for example v0.1)'
+        required: true
+        default: 'v0.1'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+jobs:
+  release-windows:
+    name: Build and publish Windows x64 release
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Validate release tag
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:RELEASE_TAG
+          if ($tag -notmatch '^v\d+(\.\d+){0,2}$') { throw "Unsupported release tag: $tag" }
+          Write-Output "Release tag: $tag"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: UI tests
+        run: pnpm test:ui
+
+      - name: Backend tests
+        run: pnpm test:backend
+
+      - name: Build Windows installer and portable payload
+        run: pnpm build:exe
+
+      - name: Assemble portable directory
+        run: node scripts/package-portable.mjs
+
+      - name: Stage release assets and SHA-256 checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:RELEASE_TAG
+          $artifacts = Join-Path $PWD 'release/artifacts'
+          New-Item -ItemType Directory -Force -Path $artifacts | Out-Null
+          $installer = Get-ChildItem -LiteralPath 'src-tauri/target/release/bundle/nsis' -Filter '*-setup.exe' -File | Select-Object -First 1
+          if (-not $installer) { throw 'NSIS installer was not produced.' }
+          $setupName = "DuskAgentRelay-$tag-windows-x64-setup.exe"
+          $portableName = "DuskAgentRelay-$tag-windows-x64-portable.zip"
+          Copy-Item -LiteralPath $installer.FullName -Destination (Join-Path $artifacts $setupName)
+          $portableDir = Join-Path $PWD 'release/DuskAgentRelay'
+          foreach ($name in @('DuskAgentRelay.exe', 'dusk-relay-core.exe')) {
+            $candidate = Join-Path $portableDir $name
+            if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "Missing portable payload: $candidate" }
+          }
+          Compress-Archive -Path (Join-Path $portableDir '*') -DestinationPath (Join-Path $artifacts $portableName) -Force -CompressionLevel Optimal
+          Get-ChildItem -LiteralPath $artifacts -File | Where-Object { $_.Extension -in '.exe', '.zip' } | Sort-Object Name | ForEach-Object {
+            $hash = Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256
+            "{0}  {1}" -f $hash.Hash.ToLowerInvariant(), $_.Name
+          } | Set-Content -LiteralPath (Join-Path $artifacts 'SHA256SUMS.txt') -Encoding ascii
+          if ((Get-Item -LiteralPath (Join-Path $artifacts 'SHA256SUMS.txt')).Length -le 0) { throw 'SHA256SUMS.txt is empty.' }
+          Get-ChildItem -LiteralPath $artifacts -File | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DuskAgentRelay-${{ env.RELEASE_TAG }}-windows-x64
+          path: release/artifacts/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:RELEASE_TAG
+          $assets = @(Get-ChildItem -LiteralPath 'release/artifacts' -File | Sort-Object Name | ForEach-Object { $_.FullName })
+          $title = "DuskAgentRelay $tag"
+          $notes = ".github/release-notes/$tag.md"
+          if (-not (Test-Path -LiteralPath $notes -PathType Leaf)) { $notes = '.github/release-notes/default.md' }
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed.' }
+            gh release edit $tag --repo $env:GITHUB_REPOSITORY --title $title --notes-file $notes --latest
+            if ($LASTEXITCODE -ne 0) { throw 'gh release edit failed.' }
+          } else {
+            gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --title $title --notes-file $notes --verify-tag --latest
+            if ($LASTEXITCODE -ne 0) { throw 'gh release create failed.' }
+          }

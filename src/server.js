@@ -1,5 +1,5 @@
-import os from 'node:os';
 import path from 'node:path';
+import sea from 'node:sea';
 import { fileURLToPath } from 'node:url';
 
 import { DEFAULT_HOST, DEFAULT_PORT } from './constants.js';
@@ -9,14 +9,14 @@ import { seedDemo } from './demo.js';
 import { createRelayHttpServer } from './http/app.js';
 import { TriggerEngine } from './triggers/engine.js';
 
-export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const PROJECT_ROOT = import.meta.url
+  ? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+  : path.dirname(process.execPath);
 
 export function defaultDataDir() {
   if (process.env.DUSK_RELAY_DATA_DIR) return path.resolve(process.env.DUSK_RELAY_DATA_DIR);
-  if (process.platform === 'win32') {
-    return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'DuskAgentRelay');
-  }
-  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'DuskAgentRelay');
+  const baseDir = sea?.isSea?.() ? path.dirname(process.execPath) : process.cwd();
+  return path.join(baseDir, 'DRA');
 }
 
 export async function startRelay({

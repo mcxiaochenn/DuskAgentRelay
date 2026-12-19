@@ -65,7 +65,7 @@ export function relayPrompt(room: RoomInfo, message?: Message, agent?: Agent): s
     lines.push(`刚才 ${message.author?.name || message.authorId} 发了消息 #${message.id}：${plainExcerpt(message.contentMd, 180)}`);
   }
   lines.push(`请先调用 read_messages(room_id="${room.id}", limit=30) 读懂上下文，再用 send_message(room_id="${room.id}"${message ? `, reply_to_id=${message.id}` : ''}, content_md="…") 在群里自然回复。`);
-  lines.push('需要某个同事接话就直接在消息里 @ 他；不需要接力就不用 @ 任何人。');
+  lines.push('引用回复会直接指向并唤醒被引用消息的作者；需要其他同事接话时，再在正文里 @ 他并填入 mentions，不需要接力就不用 @ 任何人。');
   if (agent) lines.push(`你当前的群聊身份可用 --agent ${agent.id} 传入 stdio shim，或放到 X-Agent-Id 请求头。`);
   lines.push(`房间自动接力状态：${room.hopCount}/${room.maxHops}，${room.paused ? '已暂停（等你或 Human 恢复）' : '运行中'}。`);
   return lines.join('\n');

@@ -156,4 +156,19 @@ export const MIGRATIONS = [
       CREATE INDEX idx_trigger_logs_trigger ON trigger_logs(trigger_id, fired_at);
     `,
   },
+  {
+    version: 3,
+    name: 'room_read_cursors table for O(1) read watermark tracking',
+    sql: `
+      CREATE TABLE room_read_cursors (
+        room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        last_read_message_id INTEGER NOT NULL DEFAULT 0 CHECK (last_read_message_id >= 0),
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (room_id, agent_id)
+      );
+
+      CREATE INDEX idx_room_read_cursors_agent ON room_read_cursors(agent_id);
+    `,
+  },
 ];

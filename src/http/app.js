@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import sea from 'node:sea';
 import { WebSocketServer } from 'ws';
 
 import { APP_NAME, APP_VERSION, HUMAN_ID, LIMITS } from '../constants.js';
@@ -79,7 +80,7 @@ async function readJsonBody(req, maxBytes = LIMITS.jsonBodyBytes) {
   }
 }
 
-export function createRelayHttpServer({ hub, engine, rootDir, dataDir, webDir = path.join(rootDir, 'dist'), logger = console, port = 17420, host = '127.0.0.1' }) {
+export function createRelayHttpServer({ hub, rootDir, dataDir, webDir = path.join(rootDir, 'dist'), logger = console, port = 17420, host = '127.0.0.1' }) {
   let actualPort = port;
   const mcpGateway = createMcpGateway(hub, { logger });
   const shimEntryPath = path.join(rootDir, 'bin', 'relay-shim.js');
@@ -96,6 +97,8 @@ export function createRelayHttpServer({ hub, engine, rootDir, dataDir, webDir = 
         port: actualPort,
         url: `http://${host}:${actualPort}`,
         nodePath: process.execPath,
+        executablePath: process.execPath,
+        isPackaged: Boolean(sea?.isSea?.()),
         shimEntryPath,
         shimCommandPath,
       },
@@ -136,8 +139,9 @@ export function createRelayHttpServer({ hub, engine, rootDir, dataDir, webDir = 
       const roomId = roomIdFromMatch(messagesMatch[1]);
       if (method === 'GET') {
         const sinceId = Number(url.searchParams.get('sinceId') ?? 0);
+        const beforeId = Number(url.searchParams.get('beforeId') ?? 0);
         const limit = Number(url.searchParams.get('limit') ?? 100);
-        return sendJson(res, 200, hub.listMessages(roomId, { sinceId, limit }));
+        return sendJson(res, 200, hub.listMessages(roomId, { sinceId, beforeId, limit }));
       }
       if (method === 'POST') {
         const body = await readJsonBody(req);
@@ -203,6 +207,21 @@ export function createRelayHttpServer({ hub, engine, rootDir, dataDir, webDir = 
     let pathname;
     try { pathname = decodeURIComponent(url.pathname); } catch { return sendText(res, 400, 'Bad path'); }
     const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+    if (sea?.isSea?.()) {
+      const normalized = path.posix.normalize('/' + relative.replaceAll('\\', '/')).slice(1);
+      if (!normalized || normalized.startsWith('..')) return sendText(res, 403, 'Forbidden');
+      let raw;
+      try { raw = sea.getRawAsset('dist/' + normalized); } catch { return sendText(res, 404, 'Not found'); }
+      const buffer = Buffer.from(raw);
+      setStaticHeaders(res);
+      res.setHeader('Content-Type', MIME[path.extname(normalized).toLowerCase()] || 'application/octet-stream');
+      res.setHeader('Content-Length', buffer.byteLength);
+      res.setHeader('Cache-Control', 'no-cache');
+      res.writeHead(200);
+      if (req.method === 'HEAD') { res.end(); return; }
+      res.end(buffer);
+      return;
+    }
     const target = path.resolve(webRoot, relative);
     if (target !== webRoot && !target.startsWith(webRoot + path.sep)) return sendText(res, 403, 'Forbidden');
     let stat;

@@ -5,7 +5,11 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { PROJECT_ROOT } from '../src/server.js';
+import { TriggerEngine } from '../src/triggers/engine.js';
+import { readTailFile } from '../src/triggers/executors.js';
 import { addTestAgents, createTestHub } from './helpers.js';
+import fs from 'node:fs';
+import os from 'node:os';
 
 async function startReceiver() {
   const requests = [];
@@ -105,6 +109,124 @@ test('webhook: @mention sends signed room-message payload, logs success and coun
   assert.equal(ctx.db.prepare('SELECT config_json FROM triggers WHERE agent_id = ?').get('builder').config_json.includes(rotated.revealedSecret), true);
 });
 
+test('webhook: reply_to_id wakes the replied-to Agent with message.replied even without an @mention', async (t) => {
+  const receiver = await startReceiver();
+  t.after(() => receiver.close());
+  const ctx = createTestHub();
+  t.after(() => ctx.db.close());
+  addTestAgents(ctx, ['architect', 'builder']);
+  const room = ctx.hub.createRoom('human', { name: 'Reply Webhook Room', topic: 'Quote replies wake too', maxHops: 3 });
+  ctx.hub.updateTrigger('human', 'builder', {
+    mode: 'webhook', enabled: true, cooldownSec: 0, config: { url: receiver.url, timeoutSec: 5 },
+  });
+
+  const question = ctx.hub.sendMessage('builder', room.id, { contentMd: '我把问题放这里了。' }).message;
+  const sent = ctx.hub.sendMessage('architect', room.id, { contentMd: '只引用回复，不写 at 符号。', replyToId: question.id });
+  assert.equal(sent.message.replyToId, question.id);
+  assert.equal(sent.message.replyTo.authorId, 'builder');
+  assert.deepEqual(sent.message.mentions, []);
+  assert.equal(sent.triggerResults.length, 1);
+  assert.equal(sent.triggerResults[0].status, 'queued');
+  assert.equal(ctx.hub.getRoom(room.id).hopCount, 1);
+  await ctx.engine.waitForIdle();
+
+  assert.equal(receiver.requests.length, 1);
+  const delivery = receiver.requests[0];
+  const event = JSON.parse(delivery.body);
+  assert.equal(event.event, 'message.replied');
+  assert.equal(event.reason, 'replied');
+  assert.equal(event.agentId, 'builder');
+  assert.equal(event.messageId, sent.message.id);
+  assert.equal(delivery.headers['x-dusk-event'], 'message.replied');
+  assert.match(event.prompt, /引用了你的消息/);
+  assert.doesNotMatch(event.prompt, /@ 了你/);
+  assert.equal(event.prompt.includes('mentions=["对方agent_id"]'), false, 'reply prompt should not force an @mention');
+  const log = ctx.hub.listLogs().find((item) => item.id === sent.triggerLogIds[0]);
+  assert.equal(log.reason, 'replied');
+  assert.equal(log.status, 'success');
+});
+
+test('reply_to_id + mentions to the same Agent wakes once and keeps mentioned precedence', async (t) => {
+  const receiver = await startReceiver();
+  t.after(() => receiver.close());
+  const ctx = createTestHub();
+  t.after(() => ctx.db.close());
+  addTestAgents(ctx, ['architect', 'builder']);
+  const room = ctx.hub.createRoom('human', { name: 'Deduplicated Wake Room', maxHops: 3 });
+  ctx.hub.updateTrigger('human', 'builder', {
+    mode: 'webhook', enabled: true, cooldownSec: 0, config: { url: receiver.url, timeoutSec: 5 },
+  });
+  const question = ctx.hub.sendMessage('builder', room.id, { contentMd: '请在这里回复我。' }).message;
+  const sent = ctx.hub.sendMessage('architect', room.id, {
+    contentMd: '@Builder 这条既点名又引用。', mentions: ['builder'], replyToId: question.id,
+  });
+  assert.equal(sent.triggerResults.length, 1);
+  assert.equal(sent.triggerResults[0].status, 'queued');
+  assert.equal(ctx.hub.getRoom(room.id).hopCount, 1);
+  await ctx.engine.waitForIdle();
+  assert.equal(receiver.requests.length, 1);
+  const event = JSON.parse(receiver.requests[0].body);
+  assert.equal(event.event, 'message.mentioned');
+  assert.equal(event.reason, 'mentioned');
+  assert.match(event.prompt, /@ 了你/);
+});
+
+test('reply_to_id unions with explicit mentions for other Agents and they share one room hop', async (t) => {
+  const receiver = await startReceiver();
+  t.after(() => receiver.close());
+  const ctx = createTestHub();
+  t.after(() => ctx.db.close());
+  addTestAgents(ctx, ['architect', 'builder', 'reviewer']);
+  const room = ctx.hub.createRoom('human', { name: 'Mixed Targets Room', maxHops: 3 });
+  for (const agentId of ['builder', 'reviewer']) {
+    ctx.hub.updateTrigger('human', agentId, {
+      mode: 'webhook', enabled: true, cooldownSec: 0, config: { url: receiver.url, timeoutSec: 5 },
+    });
+  }
+  const question = ctx.hub.sendMessage('builder', room.id, { contentMd: 'Builder 的问题。' }).message;
+  const sent = ctx.hub.sendMessage('architect', room.id, {
+    contentMd: '@Reviewer 请复核，同时这条引用回复 Builder。', mentions: ['reviewer'], replyToId: question.id,
+  });
+  assert.equal(sent.triggerResults.length, 2);
+  assert.deepEqual(sent.triggerResults.map((item) => item.status), ['queued', 'queued']);
+  assert.equal(ctx.hub.getRoom(room.id).hopCount, 1, 'all targets from one message share one hop');
+  await ctx.engine.waitForIdle();
+  assert.equal(receiver.requests.length, 2);
+  const events = receiver.requests.map((item) => JSON.parse(item.body));
+  const reviewerEvent = events.find((event) => event.agentId === 'reviewer');
+  const builderEvent = events.find((event) => event.agentId === 'builder');
+  assert.equal(reviewerEvent.event, 'message.mentioned');
+  assert.equal(reviewerEvent.reason, 'mentioned');
+  assert.equal(builderEvent.event, 'message.replied');
+  assert.equal(builderEvent.reason, 'replied');
+});
+
+test('reply_to_id ignores self, reserved authors, and Agents with disabled triggers', async (t) => {
+  const ctx = createTestHub();
+  t.after(() => ctx.db.close());
+  addTestAgents(ctx, ['architect', 'builder', 'reviewer']);
+  const room = ctx.hub.createRoom('human', { name: 'Ignored Reply Targets Room', maxHops: 3 });
+  ctx.hub.updateTrigger('human', 'builder', {
+    mode: 'webhook', enabled: true, cooldownSec: 0, config: { url: 'http://127.0.0.1:9/unused', timeoutSec: 1 },
+  });
+
+  const own = ctx.hub.sendMessage('builder', room.id, { contentMd: '给自己的备注。' }).message;
+  const selfReply = ctx.hub.sendMessage('builder', room.id, { contentMd: '补充给自己的备注。', replyToId: own.id });
+  assert.equal(selfReply.triggerResults.length, 0);
+
+  const humanMessage = ctx.hub.sendMessage('human', room.id, { contentMd: 'Human 的消息。' }).message;
+  const replyToHuman = ctx.hub.sendMessage('architect', room.id, { contentMd: '回复 Human，不触发自动唤醒。', replyToId: humanMessage.id });
+  assert.equal(replyToHuman.triggerResults.length, 0);
+
+  const manualMessage = ctx.hub.sendMessage('reviewer', room.id, { contentMd: 'Reviewer 的普通消息。' }).message;
+  const replyToManual = ctx.hub.sendMessage('architect', room.id, { contentMd: '回复 Reviewer，但它的触发器还是 Manual。', replyToId: manualMessage.id });
+  assert.equal(replyToManual.triggerResults.length, 0);
+
+  await ctx.engine.waitForIdle();
+  assert.equal(ctx.hub.listLogs().length, 0);
+  assert.equal(ctx.hub.getRoom(room.id).hopCount, 0);
+});
+
 test('webhook failure is visible and counts; a second attempt over hop/cooldown trips the room breaker', async (t) => {
   const receiver = await startReceiver();
   t.after(() => receiver.close());
@@ -178,12 +300,13 @@ test('CLI trigger runs after commit, uses room placeholders, and Human reset cle
   assert.match(newest.stdoutTail, new RegExp('echo room=' + room.id));
 });
 
-test('one message mentioning two Agents fans out both wakes but consumes one hop; the next message trips cooldown', async (t) => {
-  const ctx = createTestHub({ clock: () => new Date(Date.UTC(2026, 11, 19, 8, 0, 0)) });
+test('one message mentioning two Agents fans out both wakes; cooldown throttles without hard-pausing and is not bypassed by mixed cooldowns', async (t) => {
+  let nowMs = Date.UTC(2026, 11, 19, 8, 0, 0);
+  const ctx = createTestHub({ clock: () => new Date(nowMs) });
   t.after(() => ctx.db.close());
   addTestAgents(ctx, ['architect', 'builder', 'reviewer']);
-  const room = ctx.hub.createRoom('human', { name: 'Fanout Room', maxHops: 2 });
-  ctx.hub.updateTrigger('human', 'builder', { ...cliConfig('cli-echo.mjs', ['{room_id}', '{message_id}', '{agent_id}']), cooldownSec: 60 });
+  const room = ctx.hub.createRoom('human', { name: 'Fanout Room', maxHops: 3 });
+  ctx.hub.updateTrigger('human', 'builder', { ...cliConfig('cli-echo.mjs', ['{room_id}', '{message_id}', '{agent_id}']), cooldownSec: 0 });
   ctx.hub.updateTrigger('human', 'reviewer', { ...cliConfig('cli-echo.mjs', ['{room_id}', '{message_id}', '{agent_id}']), cooldownSec: 60 });
 
   const both = ctx.hub.sendMessage('architect', room.id, { contentMd: '@Builder @Reviewer both of you please look', mentions: ['builder', 'reviewer'] });
@@ -195,15 +318,45 @@ test('one message mentioning two Agents fans out both wakes but consumes one hop
   assert.equal(logs.every((log) => log.status === 'success'), true);
   assert.deepEqual(logs.map((log) => log.agentId).sort(), ['builder', 'reviewer']);
 
-  const next = ctx.hub.sendMessage('architect', room.id, { contentMd: '@Builder another round', mentions: ['builder'] });
-  assert.equal(next.triggerResults[0].status, 'blocked');
+  // 10s later: builder has cooldownSec=0 (queued), reviewer has cooldownSec=60 (must still be blocked, NOT bypassed by builder's same-message log)
+  nowMs += 10_000;
+  const mixed = ctx.hub.sendMessage('architect', room.id, { contentMd: '@Builder @Reviewer quick follow-up', mentions: ['builder', 'reviewer'] });
+  assert.deepEqual(mixed.triggerResults.map((result) => result.status), ['queued', 'blocked']);
   await ctx.engine.waitForIdle();
-  assert.equal(ctx.hub.getRoom(room.id).paused, true);
-  assert.equal(ctx.hub.getRoom(room.id).hopCount, 1);
-  const blocked = ctx.hub.listLogs()[0];
-  assert.equal(blocked.status, 'blocked');
+  assert.equal(ctx.hub.getRoom(room.id).paused, false, 'cooldown throttling does not hard-pause the room');
+  assert.equal(ctx.hub.getRoom(room.id).hopCount, 2);
+  const blocked = ctx.hub.listLogs().find((log) => log.status === 'blocked');
+  assert.ok(blocked);
   assert.match(blocked.errorMsg, /冷却/);
-  assert.equal(ctx.hub.listLogs().length, 3);
+
+  // 65s later: cooldown has elapsed, reviewer wakes normally again without Human reset
+  nowMs += 65_000;
+  const resumed = ctx.hub.sendMessage('architect', room.id, { contentMd: '@Reviewer after cooldown', mentions: ['reviewer'] });
+  assert.equal(resumed.triggerResults[0].status, 'queued');
+  await ctx.engine.waitForIdle();
+  assert.equal(ctx.hub.getRoom(room.id).hopCount, 3);
+  assert.equal(ctx.hub.getRoom(room.id).paused, false);
+});
+
+test('startup recovery marks orphaned queued/running trigger logs as failed and readTailFile stays bounded', (t) => {
+  const ctx = createTestHub();
+  t.after(() => ctx.db.close());
+  addTestAgents(ctx, ['builder']);
+  const trigger = ctx.hub.getTriggerRow('builder');
+  ctx.db.prepare("INSERT INTO trigger_logs (room_id, trigger_id, reason, status, fired_at) VALUES ('general', ?, 'mentioned', 'running', ?)").run(trigger.id, ctx.hub.now());
+  ctx.db.prepare("INSERT INTO trigger_logs (room_id, trigger_id, reason, status, fired_at) VALUES ('general', ?, 'mentioned', 'queued', ?)").run(trigger.id, ctx.hub.now());
+  new TriggerEngine({ db: ctx.db, hub: ctx.hub });
+  const logs = ctx.hub.listLogs();
+  assert.equal(logs.length, 2);
+  assert.equal(logs.every((log) => log.status === 'failed' && /重启/.test(log.errorMsg)), true);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dusk-tail-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const bigFile = path.join(tmpDir, 'big.log');
+  fs.writeFileSync(bigFile, 'A'.repeat(200_000) + 'TAIL_MARKER');
+  const tail = readTailFile(bigFile, 64);
+  assert.equal(tail.length, 64);
+  assert.equal(tail.endsWith('TAIL_MARKER'), true);
 });
 
 test('CLI: exit code, stderr and timeout are captured in trigger logs', async (t) => {

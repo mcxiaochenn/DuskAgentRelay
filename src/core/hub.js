@@ -140,6 +140,7 @@ export class Hub extends EventEmitter {
     this._ensureBuiltinAgents();
     this._ensureAllTriggers();
     this._ensureGeneralRoom();
+    this._backfillReadCursors();
   }
 
   setTriggerEngine(engine) { this.engine = engine; }
@@ -382,25 +383,79 @@ export class Hub extends EventEmitter {
 
   getMessage(messageId) { return mapMessage(this._requireMessageRow(messageId)); }
 
-  _markReadInTx(roomId, agentId, upToId) {
-    const rows = this.db.prepare('SELECT id, read_by_json FROM messages WHERE room_id = ? AND id <= ?').all(roomId, upToId);
-    const update = this.db.prepare('UPDATE messages SET read_by_json = ? WHERE id = ?');
+  _backfillReadCursors() {
+    const hasCursors = this.db.prepare('SELECT 1 AS present FROM room_read_cursors LIMIT 1').get();
+    if (hasCursors) return;
+    const rows = this.db.prepare('SELECT id, room_id, read_by_json FROM messages ORDER BY id ASC').all();
+    if (rows.length === 0) return;
+    const maxByPair = new Map();
     for (const row of rows) {
       const readBy = parseJson(row.read_by_json, {});
-      if (readBy[agentId] !== true) { readBy[agentId] = true; update.run(JSON.stringify(readBy), row.id); }
+      for (const [agentId, seen] of Object.entries(readBy)) {
+        if (seen !== true) continue;
+        const key = row.room_id + '\0' + agentId;
+        const prev = maxByPair.get(key) || 0;
+        if (row.id > prev) maxByPair.set(key, row.id);
+      }
     }
+    if (maxByPair.size === 0) return;
+    const now = this.now();
+    const upsert = this.db.prepare(`
+      INSERT INTO room_read_cursors (room_id, agent_id, last_read_message_id, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(room_id, agent_id) DO UPDATE SET
+        last_read_message_id = MAX(last_read_message_id, excluded.last_read_message_id),
+        updated_at = excluded.updated_at
+    `);
+    transaction(this.db, () => {
+      for (const [key, lastId] of maxByPair) {
+        const [roomId, agentId] = key.split('\0');
+        if (this._agentRow(agentId)) upsert.run(roomId, agentId, lastId, now);
+      }
+    });
+  }
+
+  _markReadInTx(roomId, agentId, upToId, now = this.now()) {
+    if (!upToId || upToId <= 0) return;
+    this.db.prepare(`
+      INSERT INTO room_read_cursors (room_id, agent_id, last_read_message_id, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(room_id, agent_id) DO UPDATE SET
+        last_read_message_id = MAX(last_read_message_id, excluded.last_read_message_id),
+        updated_at = excluded.updated_at
+    `).run(roomId, agentId, upToId, now);
   }
 
   _readCursor(roomId, agentId) {
-    const rows = this.db.prepare('SELECT id, read_by_json FROM messages WHERE room_id = ?').all(roomId);
-    let cursor = 0;
-    for (const row of rows) if (parseJson(row.read_by_json, {})[agentId] === true && row.id > cursor) cursor = row.id;
-    return cursor;
+    const row = this.db.prepare('SELECT last_read_message_id FROM room_read_cursors WHERE room_id = ? AND agent_id = ?').get(roomId, agentId);
+    return Number(row?.last_read_message_id || 0);
   }
 
   _unreadCount(roomId, agentId) {
     const cursor = this._readCursor(roomId, agentId);
     return Number(this.db.prepare('SELECT COUNT(*) AS count FROM messages WHERE room_id = ? AND id > ? AND author_id <> ?').get(roomId, cursor, agentId).count);
+  }
+
+  _extractBodyMentions(contentMd, actorId) {
+    const stripped = String(contentMd ?? '')
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/`[^`\n]*`/g, ' ');
+    if (!stripped.includes('@')) return [];
+    const agents = this.db.prepare('SELECT id, name FROM agents').all();
+    const found = [];
+    for (const agent of agents) {
+      if (agent.id === SYSTEM_ID || agent.id === actorId) continue;
+      for (const token of [agent.name, agent.id]) {
+        if (!token) continue;
+        const escaped = String(token).replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');
+        const pattern = new RegExp('(^|[^A-Za-z0-9_-])@' + escaped + '(?![A-Za-z0-9_-])', 'i');
+        if (pattern.test(stripped)) {
+          if (!found.includes(agent.id)) found.push(agent.id);
+          break;
+        }
+      }
+    }
+    return found;
   }
 
   _insertMessageRowInTx({ roomId, authorId, contentMd, mentions = [], artifacts = [], replyToId = null, now = this.now(), markRead = true }) {
@@ -423,19 +478,29 @@ export class Hub extends EventEmitter {
     return this._insertMessageRowInTx({ roomId, authorId: SYSTEM_ID, contentMd, now });
   }
 
-  _queryRoomMessages(roomId, { sinceId = 0, limit = LIMITS.messagesPage } = {}) {
+  _queryRoomMessages(roomId, { sinceId = 0, beforeId = 0, limit = LIMITS.messagesPage } = {}) {
     const safeLimit = Math.max(1, Math.min(200, Number(limit) || LIMITS.messagesPage));
     if (sinceId > 0) {
-      return this.db.prepare(MESSAGE_SELECT + ' WHERE m.room_id = ? AND m.id > ? ORDER BY m.id ASC LIMIT ?').all(roomId, sinceId, safeLimit);
+      const rows = this.db.prepare(MESSAGE_SELECT + ' WHERE m.room_id = ? AND m.id > ? ORDER BY m.id ASC LIMIT ?').all(roomId, sinceId, safeLimit + 1);
+      const hasMore = rows.length > safeLimit;
+      return { rows: hasMore ? rows.slice(0, safeLimit) : rows, hasMore };
     }
-    return this.db.prepare(MESSAGE_SELECT + ' WHERE m.room_id = ? ORDER BY m.id DESC LIMIT ?').all(roomId, safeLimit).reverse();
+    if (beforeId > 0) {
+      const rows = this.db.prepare(MESSAGE_SELECT + ' WHERE m.room_id = ? AND m.id < ? ORDER BY m.id DESC LIMIT ?').all(roomId, beforeId, safeLimit + 1);
+      const hasMore = rows.length > safeLimit;
+      return { rows: (hasMore ? rows.slice(0, safeLimit) : rows).reverse(), hasMore };
+    }
+    const rows = this.db.prepare(MESSAGE_SELECT + ' WHERE m.room_id = ? ORDER BY m.id DESC LIMIT ?').all(roomId, safeLimit + 1);
+    const hasMore = rows.length > safeLimit;
+    return { rows: (hasMore ? rows.slice(0, safeLimit) : rows).reverse(), hasMore };
   }
 
-  listMessages(roomId, { sinceId = 0, limit = LIMITS.messagesPage } = {}) {
+  listMessages(roomId, { sinceId = 0, beforeId = 0, limit = LIMITS.messagesPage } = {}) {
     const room = this._requireRoom(roomId);
     const safeSince = cleanInt(sinceId ?? 0, 'sinceId', { min: 0, fallback: 0 });
-    const rows = this._queryRoomMessages(room.id, { sinceId: safeSince, limit });
-    return { room: mapRoom(room), messages: rows.map(mapMessage) };
+    const safeBefore = cleanInt(beforeId ?? 0, 'beforeId', { min: 0, fallback: 0 });
+    const { rows, hasMore } = this._queryRoomMessages(room.id, { sinceId: safeSince, beforeId: safeBefore, limit });
+    return { room: mapRoom(room), messages: rows.map(mapMessage), hasMore };
   }
 
   markRoomRead(actorId, roomId, upToId = null) {
@@ -462,7 +527,9 @@ export class Hub extends EventEmitter {
     this._requireAgent(actorId);
     const contentMd = cleanLongText(input.contentMd, 'content_md', LIMITS.message);
     if (contentMd.trim().length === 0) throw new AppError('消息不能为空', { code: 'VALIDATION_ERROR' });
-    const mentions = uniqueNormalizedIds(input.mentions, 'mentions', LIMITS.mentions, { allowReserved: true });
+    const explicitMentions = uniqueNormalizedIds(input.mentions, 'mentions', LIMITS.mentions, { allowReserved: true, stripAt: true });
+    const derivedMentions = actorId === SYSTEM_ID ? [] : this._extractBodyMentions(contentMd, actorId);
+    const mentions = [...new Set([...explicitMentions, ...derivedMentions])].slice(0, LIMITS.mentions);
     const artifacts = validateArtifacts(input.artifacts);
     const replyToId = input.replyToId == null || input.replyToId === '' ? null : positiveId(input.replyToId, 'reply_to_id');
     const createdMentions = [];
@@ -483,11 +550,18 @@ export class Hub extends EventEmitter {
       if (actorId === HUMAN_ID) this._resetRoomBreakerInTx(room.id, now);
       messageId = this._insertMessageRowInTx({ roomId: room.id, authorId: actorId, contentMd, mentions, artifacts, replyToId, now });
       if (this.engine && actorId !== SYSTEM_ID) {
-        for (const target of [...new Set(mentions)]) {
+        // mentions are explicit @ targets; a reply_to_id is also an implicit direct target for its author.
+        // Mention wins when both apply, so one message never wakes the same Agent twice.
+        const wakeTargets = new Map(mentions.map((target) => [target, 'mentioned']));
+        if (replyToId != null) {
+          const replied = this.db.prepare('SELECT author_id FROM messages WHERE id = ?').get(replyToId);
+          if (replied && !wakeTargets.has(replied.author_id)) wakeTargets.set(replied.author_id, 'replied');
+        }
+        for (const [target, reason] of wakeTargets) {
           if (RESERVED_AGENT_IDS.has(target) || target === actorId) continue;
-          const wake = this.engine.evaluateWake({ roomId: room.id, messageId, agentId: target, reason: 'mentioned' });
+          const wake = this.engine.evaluateWake({ roomId: room.id, messageId, agentId: target, reason });
           if (wake) evaluations.push({ ...wake, messageId });
-          if (wake && wake.status === 'blocked') break;
+          if (wake && wake.status === 'blocked' && this._requireRoom(room.id).paused) break;
         }
       }
     });
@@ -505,33 +579,68 @@ export class Hub extends EventEmitter {
     };
   }
 
-  readMessages(actorId, { roomId = null, sinceId = 0, unreadOnly = false, limit = 30 } = {}) {
+  readMessages(actorId, { roomId = null, sinceId = 0, unreadOnly = false, limit = 30, maxChars = LIMITS.readMaxChars } = {}) {
     this._requireAgent(actorId);
     const safeLimit = cleanInt(limit, 'limit', { min: 1, max: LIMITS.readLimit, fallback: 30 });
     const safeSince = cleanInt(sinceId ?? 0, 'since_id', { min: 0, fallback: 0 });
+    const budget = Math.max(1000, Number(maxChars) || LIMITS.readMaxChars);
     const readUpTo = {};
     let rows = [];
+    let hasMore = false;
 
     if (unreadOnly) {
       const rooms = roomId == null ? this.db.prepare('SELECT * FROM rooms ORDER BY id').all() : [this._requireRoom(roomId)];
       const candidates = [];
       for (const room of rooms) {
-        const cursor = this._readCursor(room.id, actorId);
-        const roomRows = this.db.prepare(MESSAGE_SELECT + ' WHERE m.room_id = ? AND m.id > ? ORDER BY m.id DESC').all(room.id, cursor);
+        const floor = Math.max(this._readCursor(room.id, actorId), safeSince);
+        const roomRows = this.db.prepare(MESSAGE_SELECT + ' WHERE m.room_id = ? AND m.id > ? ORDER BY m.id ASC').all(room.id, floor);
         for (const row of roomRows) {
-          if (parseJson(row.mentions_json, []).includes(actorId)) candidates.push({ row, room });
+          const mentioned = parseJson(row.mentions_json, []).includes(actorId);
+          const repliedToActor = row.reply_author_id === actorId && row.author_id !== actorId;
+          if (mentioned || repliedToActor) candidates.push({ row, room });
         }
       }
-      candidates.sort((a, b) => b.row.id - a.row.id);
-      const chosen = candidates.slice(0, safeLimit).sort((a, b) => a.row.id - b.row.id);
-      rows = chosen.map((item) => ({ row: item.row, room: item.room }));
+      candidates.sort((a, b) => a.row.id - b.row.id);
+      const chosen = [];
+      let totalChars = 0;
+      for (const item of candidates) {
+        if (chosen.length >= safeLimit) { hasMore = true; break; }
+        const len = String(item.row.content_md || '').length;
+        if (chosen.length > 0 && totalChars + len > budget) { hasMore = true; break; }
+        chosen.push(item);
+        totalChars += len;
+      }
+      rows = chosen;
     } else {
-      if (roomId == null) throw new AppError('read_messages 需要 room_id，或设置 unread_only=true 跨房间拉取 @ 你的未读消息', { code: 'ROOM_ID_REQUIRED' });
+      if (roomId == null) throw new AppError('read_messages 需要 room_id，或设置 unread_only=true 跨房间拉取 @ 或引用回复你的未读消息', { code: 'ROOM_ID_REQUIRED' });
       const room = this._requireRoom(roomId);
-      const roomRows = safeSince > 0
-        ? this.db.prepare(MESSAGE_SELECT + ' WHERE m.room_id = ? AND m.id > ? ORDER BY m.id ASC LIMIT ?').all(room.id, safeSince, safeLimit)
-        : this.db.prepare(MESSAGE_SELECT + ' WHERE m.room_id = ? ORDER BY m.id DESC LIMIT ?').all(room.id, safeLimit).reverse();
-      rows = roomRows.map((row) => ({ row, room }));
+      if (safeSince > 0) {
+        const fetched = this.db.prepare(MESSAGE_SELECT + ' WHERE m.room_id = ? AND m.id > ? ORDER BY m.id ASC LIMIT ?').all(room.id, safeSince, safeLimit + 1);
+        if (fetched.length > safeLimit) hasMore = true;
+        const limited = fetched.slice(0, safeLimit);
+        const chosen = [];
+        let totalChars = 0;
+        for (const row of limited) {
+          const len = String(row.content_md || '').length;
+          if (chosen.length > 0 && totalChars + len > budget) { hasMore = true; break; }
+          chosen.push({ row, room });
+          totalChars += len;
+        }
+        rows = chosen;
+      } else {
+        const fetched = this.db.prepare(MESSAGE_SELECT + ' WHERE m.room_id = ? ORDER BY m.id DESC LIMIT ?').all(room.id, safeLimit + 1);
+        if (fetched.length > safeLimit) hasMore = true;
+        const limitedDesc = fetched.slice(0, safeLimit);
+        const chosenDesc = [];
+        let totalChars = 0;
+        for (const row of limitedDesc) {
+          const len = String(row.content_md || '').length;
+          if (chosenDesc.length > 0 && totalChars + len > budget) { hasMore = true; break; }
+          chosenDesc.push({ row, room });
+          totalChars += len;
+        }
+        rows = chosenDesc.reverse();
+      }
     }
 
     const perRoomMax = new Map();
@@ -546,7 +655,7 @@ export class Hub extends EventEmitter {
       }
     }
     const messages = rows.map(({ row, room }) => ({ ...mapMessage(row), roomName: room.name }));
-    return { actorId, unreadOnly: Boolean(unreadOnly), roomId: roomId ?? null, messages, readUpTo };
+    return { actorId, unreadOnly: Boolean(unreadOnly), roomId: roomId ?? null, messages, readUpTo, hasMore };
   }
 
   /* ---------- triggers, logs and settings ---------- */

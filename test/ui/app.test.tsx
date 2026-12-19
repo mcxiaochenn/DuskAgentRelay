@@ -131,6 +131,15 @@ describe('DuskAgentRelay React chat UI against the real local server', () => {
     expect(copied).toContain('mcpServers');
     expect(copied).toContain('relay-shim.js');
     expect(copied).toContain('--agent');
+    expect(copied).toContain('--url');
+    expect(copied).toContain(relay.url + '/mcp');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /一键复制提示词/ }));
+    await waitFor(() => expect(clipboard.writeText.mock.calls.at(-1)?.[0]).toContain('DuskAgentRelay'));
+    const aiPrompt = clipboard.writeText.mock.calls.at(-1)[0];
+    expect(aiPrompt).toContain(relay.url + '/mcp');
+    expect(aiPrompt).toContain('relay-shim.js');
+    expect(aiPrompt).toContain('list_rooms');
 
     fireEvent.click(within(dialog).getByRole('tab', { name: /自动触发/ }));
     await within(dialog).findByText('给谁自动接力？');
@@ -202,5 +211,32 @@ describe('DuskAgentRelay React chat UI against the real local server', () => {
     expect(relayText).toContain('read_messages');
     expect(relayText).toContain('send_message');
     expect(relayText).toContain('前端实测');
+  });
+
+  it('cycles auto / light / dark theme mode and excludes @Relay from @ autocomplete', async () => {
+    await openLobby();
+    const themeBtn = document.querySelector('[data-action="cycle-theme"]');
+    expect(themeBtn).toBeTruthy();
+    expect(themeBtn?.getAttribute('data-theme-mode')).toBe('auto');
+
+    fireEvent.click(themeBtn!);
+    expect(themeBtn?.getAttribute('data-theme-mode')).toBe('light');
+    expect(document.documentElement.classList.contains('light')).toBe(true);
+    expect(localStorage.getItem('dusk.relay.theme')).toBe('light');
+
+    fireEvent.click(themeBtn!);
+    expect(themeBtn?.getAttribute('data-theme-mode')).toBe('dark');
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(localStorage.getItem('dusk.relay.theme')).toBe('dark');
+
+    fireEvent.click(themeBtn!);
+    expect(themeBtn?.getAttribute('data-theme-mode')).toBe('auto');
+    expect(localStorage.getItem('dusk.relay.theme')).toBe('auto');
+
+    const textarea = screen.getByLabelText(/以 @Human 身份/);
+    textarea.focus();
+    fireEvent.change(textarea, { target: { value: '@' } });
+    const menu = await screen.findByRole('listbox', { name: '提及成员' });
+    expect(menu.textContent).not.toContain('@Relay');
   });
 });

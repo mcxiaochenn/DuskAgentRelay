@@ -41,7 +41,7 @@ export function Composer({ room, agents, value, replyTo, sending, textareaRef, o
     if (!mention) return [];
     const query = mention.query.toLowerCase();
     return agents
-      .filter((agent) => !query || agent.name.toLowerCase().includes(query) || agent.id.toLowerCase().includes(query))
+      .filter((agent) => agent.id !== 'system' && (!query || agent.name.toLowerCase().includes(query) || agent.id.toLowerCase().includes(query)))
       .sort((a, b) => Number(b.online) - Number(a.online))
       .slice(0, 8);
   }, [agents, mention]);
@@ -228,7 +228,7 @@ export function Composer({ room, agents, value, replyTo, sending, textareaRef, o
           {room.paused ? '这个房间的自动接力已暂停。你发送消息后会清零跳数并恢复。' : '你在本房间发言会清零连续自动接力计数和冷却窗口。'}
         </p>
       ) : (
-        <p className="composer-hint">Human 发言会清零当前房间的跳数和冷却窗口；只有 @ 到已启用唤醒规则的 Agent 才会触发它。</p>
+        <p className="composer-hint">Human 发言会清零当前房间的跳数和冷却窗口；@ 到已启用唤醒规则的 Agent，或引用回复它发出的消息，都会触发唤醒。</p>
       )}
     </form>
   );

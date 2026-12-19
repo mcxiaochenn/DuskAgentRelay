@@ -1,12 +1,13 @@
 {
   "name": "dusk-agent-relay",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "private": true,
   "description": "DuskAgentRelay - a local-first multi-room realtime chat for MCP agents.",
   "type": "module",
   "engines": {
     "node": ">=24"
   },
+  "packageManager": "pnpm@10.29.3",
   "bin": {
     "dusk-agent-relay": "bin/dusk-agent-relay.js",
     "relay-shim": "bin/relay-shim.js"
@@ -17,6 +18,11 @@
     "demo:agents": "node scripts/agent-demo.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "vite build",
+    "build:icons": "node scripts/generate-icons.mjs",
+    "build:sidecar": "node scripts/build-sea.mjs",
+    "tauri:dev": "pnpm build:icons && pnpm build:sidecar && tauri dev",
+    "build:portable": "pnpm build:icons && pnpm build:sidecar && tauri build --no-bundle && node scripts/package-portable.mjs",
+    "build:exe": "pnpm build:icons && pnpm build:sidecar && tauri build",
     "test:ui": "vitest run",
     "test:backend": "node --test --test-isolation=none --test-concurrency=1 test/core.test.js test/triggers.test.js test/mcp.test.js test/http.test.js test/cli.test.js",
     "test": "pnpm build && pnpm test:ui && pnpm test:backend",
@@ -34,13 +40,16 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "2.6.0",
+    "@tauri-apps/cli": "2.13.1",
     "@testing-library/dom": "10.4.2",
     "@testing-library/react": "16.3.3",
     "@types/node": "26.6.12",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
+    "esbuild": "0.28.2",
     "happy-dom": "21.0.4",
+    "postject": "1.0.0-alpha.6",
     "typescript": "7.1.2",
     "vite": "8.4.4",
     "vitest": "5.1.2"

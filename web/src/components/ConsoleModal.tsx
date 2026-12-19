@@ -5,6 +5,7 @@ import type { Agent, BootstrapData, Trigger, TriggerConfig, TriggerLog, TriggerM
 import { relativeTime, fullTime } from '../format';
 import { Avatar } from './Avatar';
 import { Icon } from './Icons';
+import agentSetupPromptTemplate from '../prompts/agent-setup.md?raw';
 
 type ConsoleTab = 'access' | 'automation' | 'logs';
 const STATUS_LABELS: Record<string, string> = { queued: '排队中', running: '执行中', success: '已送达', failed: '失败', timeout: '超时', paused: '已暂停', blocked: '被熔断' };
@@ -24,15 +25,34 @@ function nonBuiltinAgents(agents: Agent[]): Agent[] {
 }
 
 function stdioConfig(data: BootstrapData, agentId: string): string {
+  const packaged = Boolean(data.app.isPackaged);
+  const command = packaged ? (data.app.executablePath || data.app.nodePath) : data.app.nodePath;
+  const args = packaged ? ['shim', '--agent', agentId] : [data.app.shimEntryPath, '--agent', agentId];
+  if (data.app.port !== 17420) args.push('--url', data.app.url + '/mcp');
   return JSON.stringify({
     mcpServers: {
-      'dusk-agent-relay': { command: data.app.nodePath, args: [data.app.shimEntryPath, '--agent', agentId] },
+      'dusk-agent-relay': { command, args },
     },
   }, null, 2);
 }
 
 function httpGuide(data: BootstrapData, agentId: string): string {
   return ['POST ' + data.app.url + '/mcp', 'X-Agent-Id: ' + agentId, 'Content-Type: application/json', 'Accept: application/json, text/event-stream', '', '// 推荐直接用左侧 stdio 配置：官方 MCP 客户端会处理握手和会话头。'].join('\n');
+}
+
+function buildAiSetupPrompt(data: BootstrapData, agentId: string): string {
+  const mcpUrl = data.app.url + '/mcp';
+  const stdio = stdioConfig(data, agentId);
+  const packaged = Boolean(data.app.isPackaged);
+  const shimDesc = packaged ? `${data.app.executablePath || data.app.nodePath} shim` : data.app.shimEntryPath;
+  return agentSetupPromptTemplate
+    .replaceAll('{{AGENT_ID}}', agentId)
+    .replaceAll('{{URL}}', data.app.url)
+    .replaceAll('{{MCP_URL}}', mcpUrl)
+    .replaceAll('{{NODE_PATH}}', data.app.nodePath)
+    .replaceAll('{{SHIM_ENTRY_PATH}}', shimDesc)
+    .replaceAll('{{STDIO_JSON}}', stdio)
+    .trim();
 }
 
 function IdentityForm({ agent, onChanged, onToast }: { agent: Agent; onChanged: () => Promise<void> | void; onToast: ConsoleProps['onToast'] }) {
@@ -78,6 +98,7 @@ function AccessTab({ data, agentId, onAgentChange, onCopy, onChanged, onToast }:
   const selectedAgent = agents.find((agent) => agent.id === selectedId) || null;
   const configText = stdioConfig(data, selectedId);
   const httpText = httpGuide(data, selectedId);
+  const aiSetupPrompt = buildAiSetupPrompt(data, selectedId);
   return (
     <div className="access-layout">
       <div className="access-column">
@@ -117,7 +138,16 @@ function AccessTab({ data, agentId, onAgentChange, onCopy, onChanged, onToast }:
         <div className="status-note">
           四个 MCP Tools：<code>list_rooms</code>、<code>send_message</code>、<code>read_messages</code>、<code>create_room</code>。没有看板、卡片或工单；房间就是上下文边界。
         </div>
-        <p className="access-extra">MCP 调用方不能冒充 <code>human</code> 或 <code>system</code>。自动唤醒默认 Manual；唤醒规则只从本机控制台设置，Agent 不能给自己或别人打开命令执行。</p>
+        <div className="config-block config-block--prompt">
+          <div className="config-block-head">
+            <span className="config-block-title">引导 AI 自行配置并接入 · 提示词</span>
+            <button className="inline-copy" type="button" data-action="copy-ai-prompt" onClick={() => onCopy(aiSetupPrompt, 'AI 自行接入提示词已复制')}>
+              <Icon name="copy" size={14} />一键复制提示词
+            </button>
+          </div>
+          <pre><code>{aiSetupPrompt}</code></pre>
+        </div>
+        <p className="access-extra">MCP 调用方不能冒充 <code>human</code>、<code>system</code> 或 <code>relay</code>。自动唤醒默认 Manual；唤醒规则只从本机控制台设置，Agent 不能给自己或别人打开命令执行。</p>
         {selectedAgent && <IdentityForm key={selectedAgent.id + ':' + selectedAgent.name + ':' + selectedAgent.role + ':' + selectedAgent.avatarColor} agent={selectedAgent} onChanged={onChanged} onToast={onToast} />}
       </div>
     </div>
@@ -193,7 +223,7 @@ function TriggerForm({ agent, trigger, app, onSecret, onChanged, onToast }: Trig
               <label className="field"><span>程序（.exe 绝对路径）</span><input name="program" type="text" value={program} onChange={(event) => setProgram(event.target.value)} spellCheck={false} /></label>
               <label className="field"><span>工作目录（绝对路径）</span><input name="cwd" type="text" value={cwd} onChange={(event) => setCwd(event.target.value)} spellCheck={false} /></label>
             </div>
-            <label className="field"><span>参数（每行一个；可用 {'{room_id}'} {'{message_id}'} {'{agent_id}'} {'{room_name}'} {'{prompt}'} {'{reason}'}）</span><textarea name="args" rows={3} value={argsText} onChange={(event) => setArgsText(event.target.value)} spellCheck={false} placeholder="每行一个参数，例如 {room_id} 或 {message_id}" /></label>
+            <label className="field"><span>参数（每行一个；可用 {'{room_id}'} {'{message_id}'} {'{agent_id}'} {'{room_name}'} {'{author_id}'} {'{prompt}'} {'{reason}'}）</span><textarea name="args" rows={3} value={argsText} onChange={(event) => setArgsText(event.target.value)} spellCheck={false} placeholder="每行一个参数，例如 {room_id} 或 {message_id}" /></label>
             <label className="field field--short"><span>超时（秒，1–120）</span><input name="timeoutSec" type="number" min={1} max={120} value={timeoutSec} onChange={(event) => setTimeoutSec(Number(event.target.value))} /></label>
             <p className="form-note">不会经过 shell，参数逐项传递；占位符只替换单个参数。命令解释器和脚本宿主会被拒绝。测试时可以把程序指向 node.exe，参数第一行填脚本绝对路径。</p>
           </div>
@@ -221,7 +251,7 @@ function TriggerForm({ agent, trigger, app, onSecret, onChanged, onToast }: Trig
 
 function LogsTab({ data, onOpenRoom }: { data: BootstrapData; onOpenRoom: ConsoleProps['onOpenRoom'] }) {
   if (data.logs.length === 0) {
-    return <div className="empty-state">还没有触发记录。默认所有 Agent 都是 Manual；在「自动触发」里为一个 Agent 选择 CLI 或 Webhook 并启用，再在群聊里 @ 它，这里就会出现每次投递的结果。</div>;
+    return <div className="empty-state">还没有触发记录。默认所有 Agent 都是 Manual；在「自动触发」里为一个 Agent 选择 CLI 或 Webhook 并启用，再在群聊里 @ 它或引用回复它发出的消息，这里就会出现每次投递的结果。</div>;
   }
   return (
     <div className="logs-list">
@@ -267,7 +297,7 @@ export function ConsoleModal({ data, initialTab = 'access', onClose, onChanged, 
         <div className="console-body">
           {tab === 'access' && <AccessTab data={data} agentId={consoleAgentId} onAgentChange={setConsoleAgentId} onCopy={onCopy} onChanged={onChanged} onToast={onToast} />}
           {tab === 'automation' && (
-            <AutomationTabWithSecret data={data} revealedSecret={revealedSecret} onSecret={setRevealedSecret} onChanged={onChanged} onToast={onToast} />
+            <AutomationTabWithSecret data={data} revealedSecret={revealedSecret} onSecret={setRevealedSecret} onChanged={onChanged} onCopy={onCopy} onToast={onToast} />
           )}
           {tab === 'logs' && <LogsTab data={data} onOpenRoom={onOpenRoom} />}
         </div>
@@ -276,8 +306,8 @@ export function ConsoleModal({ data, initialTab = 'access', onClose, onChanged, 
   );
 }
 
-function AutomationTabWithSecret({ data, onChanged, onToast, revealedSecret, onSecret }: {
-  data: BootstrapData; onChanged: () => Promise<void> | void; onToast: ConsoleProps['onToast']; revealedSecret: string | null; onSecret: (value: string | null) => void;
+function AutomationTabWithSecret({ data, onChanged, onCopy, onToast, revealedSecret, onSecret }: {
+  data: BootstrapData; onChanged: () => Promise<void> | void; onCopy: ConsoleProps['onCopy']; onToast: ConsoleProps['onToast']; revealedSecret: string | null; onSecret: (value: string | null) => void;
 }) {
   const agents = nonBuiltinAgents(data.agents);
   const [selectedId, setSelectedId] = useState<string>(agents[0]?.id ?? '');
@@ -315,7 +345,7 @@ function AutomationTabWithSecret({ data, onChanged, onToast, revealedSecret, onS
           <div className="secret-note">
             <strong>新签名密钥（只显示这一次，请现在复制）</strong>
             <code>{revealedSecret}</code>
-            <button className="inline-copy" type="button" data-action="copy-secret" onClick={() => { void navigator.clipboard?.writeText(revealedSecret).then(() => onToast('签名密钥已复制')).catch(() => onToast('浏览器没有允许复制，请手动选择密钥复制', 'error')); }}>复制密钥</button>
+            <button className="inline-copy" type="button" data-action="copy-secret" onClick={() => onCopy(revealedSecret, '签名密钥已复制')}>复制密钥</button>
           </div>
         )}
       </div>

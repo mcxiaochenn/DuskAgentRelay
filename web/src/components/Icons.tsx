@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 export type IconName =
   | 'plus' | 'search' | 'pause' | 'play' | 'plug' | 'close' | 'send' | 'copy'
   | 'reply' | 'file' | 'refresh' | 'edit' | 'menu' | 'check' | 'alert' | 'clock'
-  | 'sliders' | 'hash' | 'chevron' | 'inbox' | 'rotate' | 'at';
+  | 'sliders' | 'hash' | 'chevron' | 'inbox' | 'rotate' | 'at' | 'sun' | 'moon' | 'monitor';
 
 const paths: Record<IconName, ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
@@ -28,6 +28,9 @@ const paths: Record<IconName, ReactNode> = {
   inbox: <><path d="M4 5h16v14H4Z" /><path d="M4 14h5l1 2h4l1-2h5" /></>,
   rotate: <><path d="M4 5v6h6M20 19v-6h-6" /><path d="M5.5 15a7.5 7.5 0 0 0 12.3 2L20 13M4 11l2.2-4a7.5 7.5 0 0 1 12.3 2" /></>,
   at: <><circle cx="12" cy="12" r="3.6" /><path d="M15.6 8.4v4.2a2.7 2.7 0 0 0 5.4 0v-.6a9 9 0 1 0-3.5 7.1" /></>,
+  sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></>,
+  moon: <path d="M20.2 14.8A8.5 8.5 0 0 1 9.2 3.8a8.5 8.5 0 1 0 11 11Z" />,
+  monitor: <><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></>,
 };
 
 export function Icon({ name, size = 18, className = '' }: { name: IconName; size?: number; className?: string }) {

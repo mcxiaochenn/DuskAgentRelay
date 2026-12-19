@@ -33,7 +33,7 @@ test('CLI launcher: --help, --demo starts the chat on an ephemeral port, stops g
   const helpText = fs.readFileSync(help.outPath, 'utf8');
   assert.match(helpText, /--demo/);
   assert.match(helpText, /群聊/);
-  assert.match(helpText, /0\.2\.0/);
+  assert.match(helpText, /0\.1\.0/);
   fs.rmSync(help.dir, { recursive: true, force: true });
 
   fs.mkdirSync(path.join(PROJECT_ROOT, '.data'), { recursive: true });
@@ -49,7 +49,7 @@ test('CLI launcher: --help, --demo starts the chat on an ephemeral port, stops g
     }, { timeoutMs: 8000 });
     const health = await (await fetch(url + '/api/health')).json();
     assert.equal(health.ok, true);
-    assert.equal(health.version, '0.2.0');
+    assert.equal(health.version, '0.1.0');
     const boot = await (await fetch(url + '/api/bootstrap')).json();
     assert.deepEqual(boot.rooms.map((room) => room.id), ['general', 'code-review', 'architecture']);
     assert.equal(boot.rooms.find((room) => room.id === 'architecture').paused, true);

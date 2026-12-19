@@ -1,8 +1,10 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
-import { api, ApiError } from './api';
-import type { Agent, BootstrapData, Message, Room, RoomInfo, RoomMessagesResponse, SearchResults, SendMessageResponse, StreamEvent, TriggerLog } from './types';
+import type { MouseEvent as ReactMouseEvent } from 'react';
+import { api } from './api';
+import type { Agent, BootstrapData, Message, Room, RoomMessagesResponse, SearchResults, SendMessageResponse, StreamEvent, TriggerLog } from './types';
 import { clockTime, dayLabel, fullTime, plainExcerpt, relayPrompt, relativeTime } from './format';
+import { applyTheme, cycleThemeMode, initTheme, subscribeSystemTheme, themeLabel, transitionTheme } from './theme';
+import type { ResolvedTheme, ThemeMode } from './theme';
 import { Composer } from './components/Composer';
 import type { ComposerValue } from './components/Composer';
 import { ConsoleModal } from './components/ConsoleModal';
@@ -16,7 +18,6 @@ type ToastKind = 'success' | 'error' | 'info';
 interface ToastItem { id: number; message: string; kind: ToastKind }
 type TimelineEntry = { kind: 'message'; timestamp: number; message: Message } | { kind: 'log'; timestamp: number; log: TriggerLog };
 
-const EMPTY_COMPOSER: ComposerValue = { content: '', replyToId: null, artifacts: [] };
 const STATUS_LABELS: Record<string, string> = { queued: '排队中', running: '执行中', success: '已送达', failed: '失败', timeout: '超时', paused: '已暂停', blocked: '被熔断' };
 
 function newComposer(): ComposerValue { return { content: '', replyToId: null, artifacts: [] }; }
@@ -59,7 +60,7 @@ function LogEvent({ log, agents }: { log: TriggerLog; agents: Agent[] }) {
       <div className="timeline-event-body">
         <span className="timeline-event-author">@Relay</span>
         <span className="log-event-text">
-          唤醒 <strong>@{target?.name || log.agentId}</strong> · {log.mode === 'webhook' ? 'Webhook' : log.mode === 'cli' ? 'CLI' : log.mode} · <span className="log-event-status">{label}</span>{log.durationMs > 0 ? ' · ' + log.durationMs + ' ms' : ''}
+          {log.reason === 'replied' ? '引用唤醒' : '唤醒'} <strong>@{target?.name || log.agentId}</strong> · {log.mode === 'webhook' ? 'Webhook' : log.mode === 'cli' ? 'CLI' : log.mode} · <span className="log-event-status">{label}</span>{log.durationMs > 0 ? ' · ' + log.durationMs + ' ms' : ''}
         </span>
         {log.errorMsg && <span className="log-event-error">{plainExcerpt(log.errorMsg, 150)}</span>}
       </div>
@@ -116,7 +117,11 @@ export default function App() {
   });
   const [messages, setMessages] = useState<Message[]>([]);
   const [messagesRoomId, setMessagesRoomId] = useState<string | null>(null);
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [roomLogs, setRoomLogs] = useState<TriggerLog[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [themeState, setThemeState] = useState<{ mode: ThemeMode; resolved: ResolvedTheme }>(() => initTheme());
   const [composer, setComposer] = useState<ComposerValue>(newComposer);
   const [sending, setSending] = useState(false);
   const [wsStatus, setWsStatus] = useState<'connecting' | 'online' | 'offline'>('connecting');
@@ -139,12 +144,13 @@ export default function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
   const searchSeqRef = useRef(0);
+  const messagesSeqRef = useRef(0);
   const toastIdRef = useRef(0);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const prevRoomRef = useRef<string | null>(null);
   const prevCountRef = useRef(0);
   const reloadBootstrapRef = useRef<(silent?: boolean) => Promise<BootstrapData | null>>(async () => null);
-  const loadMessagesRef = useRef<(roomId: string, options?: { fromLive?: boolean }) => Promise<void>>(async () => {});
+  const loadMessagesRef = useRef<(roomId: string) => Promise<void>>(async () => {});
   activeRoomRef.current = activeRoomId;
   bootedRef.current = booted;
   overlayRef.current = overlay;
@@ -153,7 +159,6 @@ export default function App() {
   const agents = data?.agents ?? [];
   const replyTargetMessage = composer.replyToId != null ? messages.find((message) => message.id === composer.replyToId) ?? null : null;
   const paused = data?.settings.automationPaused ?? false;
-  const msgPlain = (value: string) => value || '未知错误';
 
   const pushToast = useCallback((message: string, kind: ToastKind = 'success') => {
     const id = ++toastIdRef.current;
@@ -193,24 +198,56 @@ export default function App() {
   }, [pushToast]);
   reloadBootstrapRef.current = reloadBootstrap;
 
-  const loadMessages = useCallback(async (roomId: string, options: { fromLive?: boolean } = {}): Promise<void> => {
+  const markVisibleRoomRead = useCallback(async (roomId: string) => {
+    if (typeof document !== 'undefined' && document.hidden) return;
     try {
-      const result = await api<RoomMessagesResponse>('/api/rooms/' + encodeURIComponent(roomId) + '/messages?limit=200');
-      if (activeRoomRef.current !== roomId) return;
+      await api('/api/rooms/' + encodeURIComponent(roomId) + '/read', { method: 'POST', body: {} });
+      setData((previous) => previous ? { ...previous, rooms: previous.rooms.map((room) => room.id === roomId ? { ...room, unreadCount: 0 } : room) } : previous);
+    } catch { /* read receipt failure must not hide messages */ }
+  }, []);
+
+  const loadMessages = useCallback(async (roomId: string): Promise<void> => {
+    const seq = ++messagesSeqRef.current;
+    try {
+      const [result, logsResult] = await Promise.all([
+        api<RoomMessagesResponse>('/api/rooms/' + encodeURIComponent(roomId) + '/messages?limit=200'),
+        api<{ logs: TriggerLog[] }>('/api/logs?roomId=' + encodeURIComponent(roomId) + '&limit=100').catch(() => null),
+      ]);
+      if (seq !== messagesSeqRef.current || activeRoomRef.current !== roomId) return;
       setMessages(result.messages);
+      setHasMoreMessages(Boolean(result.hasMore));
+      if (logsResult) setRoomLogs(logsResult.logs);
       setMessagesRoomId(roomId);
       setLoadingMessages(false);
-      try {
-        await api('/api/rooms/' + encodeURIComponent(roomId) + '/read', { method: 'POST', body: {} });
-        setData((previous) => previous ? { ...previous, rooms: previous.rooms.map((room) => room.id === roomId ? { ...room, unreadCount: 0 } : room) } : previous);
-      } catch { /* read receipt failure must not hide messages */ }
+      await markVisibleRoomRead(roomId);
     } catch (error) {
-      if (activeRoomRef.current !== roomId) return;
+      if (seq !== messagesSeqRef.current || activeRoomRef.current !== roomId) return;
       setLoadingMessages(false);
       pushToast(error instanceof Error ? error.message : '读取消息失败', 'error');
     }
-  }, [pushToast]);
+  }, [markVisibleRoomRead, pushToast]);
   loadMessagesRef.current = loadMessages;
+
+  const loadOlderMessages = useCallback(async () => {
+    if (!activeRoomRef.current || loadingOlder || messages.length === 0) return;
+    const roomId = activeRoomRef.current;
+    const oldestId = messages[0].id;
+    setLoadingOlder(true);
+    try {
+      const result = await api<RoomMessagesResponse>('/api/rooms/' + encodeURIComponent(roomId) + '/messages?beforeId=' + oldestId + '&limit=100');
+      if (activeRoomRef.current !== roomId) return;
+      setMessages((previous) => {
+        const seen = new Set(previous.map((item) => item.id));
+        const older = result.messages.filter((item) => !seen.has(item.id));
+        return [...older, ...previous];
+      });
+      setHasMoreMessages(Boolean(result.hasMore));
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : '加载更早消息失败', 'error');
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [loadingOlder, messages, pushToast]);
 
   const loadInitial = useCallback(async () => {
     setLoadError('');
@@ -233,32 +270,39 @@ export default function App() {
 
   useEffect(() => { void loadInitial(); }, [loadInitial]);
 
+  // Keep 'auto' theme synchronized with OS color scheme changes.
+  useEffect(() => {
+    if (themeState.mode !== 'auto') return undefined;
+    return subscribeSystemTheme(() => {
+      const resolved = applyTheme('auto');
+      setThemeState({ mode: 'auto', resolved });
+    });
+  }, [themeState.mode]);
+
+  // Mark active room as read when user returns to a previously hidden tab.
+  useEffect(() => {
+    const onVisibility = () => {
+      if (!document.hidden && bootedRef.current && activeRoomRef.current) {
+        void markVisibleRoomRead(activeRoomRef.current);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [markVisibleRoomRead]);
+
   // Load (and read) the active room whenever it changes or after the initial bootstrap.
   useEffect(() => {
     if (!booted) return undefined;
     const roomId = activeRoomId;
-    let cancelled = false;
     setLoadingMessages(true);
     setMessages([]);
+    setRoomLogs([]);
+    setHasMoreMessages(false);
     setMessagesRoomId(null);
     setHighlightMessageId(null);
-    void (async () => {
-      try {
-        const result = await api<RoomMessagesResponse>('/api/rooms/' + encodeURIComponent(roomId) + '/messages?limit=200');
-        if (cancelled || activeRoomRef.current !== roomId) return;
-        setMessages(result.messages);
-        setMessagesRoomId(roomId);
-        setLoadingMessages(false);
-        try {
-          await api('/api/rooms/' + encodeURIComponent(roomId) + '/read', { method: 'POST', body: {} });
-          if (!cancelled) setData((previous) => previous ? { ...previous, rooms: previous.rooms.map((room) => room.id === roomId ? { ...room, unreadCount: 0 } : room) } : previous);
-        } catch { /* keep messages visible */ }
-      } catch (error) {
-        if (!cancelled) { setLoadingMessages(false); pushToast(error instanceof Error ? error.message : '读取消息失败', 'error'); }
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [activeRoomId, booted, pushToast]);
+    void loadMessagesRef.current(roomId);
+    return undefined;
+  }, [activeRoomId, booted]);
 
   // WebSocket live updates: debounce a snapshot + active timeline refresh.
   useEffect(() => {
@@ -272,7 +316,7 @@ export default function App() {
       refreshTimer = window.setTimeout(() => {
         void (async () => {
           await reloadBootstrapRef.current(true);
-          if (bootedRef.current && activeRoomRef.current) await loadMessagesRef.current(activeRoomRef.current, { fromLive: true });
+          if (bootedRef.current && activeRoomRef.current) await loadMessagesRef.current(activeRoomRef.current);
         })();
       }, 80);
     };
@@ -287,9 +331,12 @@ export default function App() {
         return;
       }
       socket.onopen = () => {
+        const isReconnect = attempt > 0;
         attempt = 0;
         setWsStatus('online');
-        void reloadBootstrapRef.current(true).then(() => { if (bootedRef.current) void loadMessagesRef.current(activeRoomRef.current, { fromLive: true }); });
+        if (isReconnect) {
+          void reloadBootstrapRef.current(true).then(() => { if (bootedRef.current) void loadMessagesRef.current(activeRoomRef.current); });
+        }
       };
       socket.onmessage = (event) => {
         let parsed: StreamEvent;
@@ -400,7 +447,12 @@ export default function App() {
     const changedRoom = prevRoomRef.current !== activeRoomId;
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 220;
     const grew = messages.length > prevCountRef.current;
-    if (changedRoom || nearBottom || (grew && messages[messages.length - 1]?.authorId === 'human')) el.scrollTop = el.scrollHeight;
+    if (changedRoom) {
+      if (typeof el.scrollTo === 'function') el.scrollTo({ top: el.scrollHeight, behavior: 'instant' as ScrollBehavior });
+      else el.scrollTop = el.scrollHeight;
+    } else if (nearBottom || (grew && messages[messages.length - 1]?.authorId === 'human')) {
+      el.scrollTop = el.scrollHeight;
+    }
     prevRoomRef.current = activeRoomId;
     prevCountRef.current = messages.length;
   }, [messages, messagesRoomId, activeRoomId]);
@@ -438,10 +490,24 @@ export default function App() {
   const timelineEntries = useMemo<TimelineEntry[]>(() => {
     const entries: TimelineEntry[] = [];
     for (const message of messages) entries.push({ kind: 'message', timestamp: Date.parse(message.createdAt), message });
-    if (data) for (const log of data.logs) if (log.roomId === activeRoomId) entries.push({ kind: 'log', timestamp: Date.parse(log.firedAt), log });
-    entries.sort((a, b) => a.timestamp - b.timestamp || (a.kind === 'message' ? -1 : 1));
+    const logsSource = roomLogs.length > 0 ? roomLogs : (data?.logs.filter((log) => log.roomId === activeRoomId) ?? []);
+    for (const log of logsSource) if (log.roomId === activeRoomId) entries.push({ kind: 'log', timestamp: Date.parse(log.firedAt), log });
+    entries.sort((a, b) => {
+      if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
+      if (a.kind === 'message' && b.kind === 'message') return a.message.id - b.message.id;
+      if (a.kind === 'log' && b.kind === 'log') return a.log.id - b.log.id;
+      return a.kind === 'message' ? -1 : 1;
+    });
     return entries;
-  }, [messages, data, activeRoomId]);
+  }, [messages, roomLogs, data, activeRoomId]);
+
+  function handleCycleTheme(event: ReactMouseEvent<HTMLButtonElement>) {
+    const nextMode = cycleThemeMode(themeState.mode);
+    const rect = event.currentTarget.getBoundingClientRect();
+    const origin = rect.width > 0 ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : undefined;
+    const resolved = transitionTheme(nextMode, origin);
+    setThemeState({ mode: nextMode, resolved });
+  }
 
   async function toggleGlobalPause() {
     try {
@@ -455,7 +521,7 @@ export default function App() {
     if (!currentRoom) return;
     try {
       await api('/api/rooms/' + encodeURIComponent(currentRoom.id) + '/pause', { method: 'POST', body: {} });
-      await Promise.all([reloadBootstrap(true), loadMessages(activeRoomRef.current, { fromLive: true })]);
+      await Promise.all([reloadBootstrap(true), loadMessages(activeRoomRef.current)]);
       pushToast('已暂停本房间的自动接力');
     } catch (error) { pushToast(error instanceof Error ? error.message : '暂停失败', 'error'); }
   }
@@ -464,7 +530,7 @@ export default function App() {
     if (!currentRoom) return;
     try {
       await api('/api/rooms/' + encodeURIComponent(currentRoom.id) + '/reset-breaker', { method: 'POST', body: {} });
-      await Promise.all([reloadBootstrap(true), loadMessages(activeRoomRef.current, { fromLive: true })]);
+      await Promise.all([reloadBootstrap(true), loadMessages(activeRoomRef.current)]);
       pushToast('房间已复位：跳数与冷却窗口清零，自动接力恢复');
     } catch (error) { pushToast(error instanceof Error ? error.message : '复位失败', 'error'); }
   }
@@ -479,7 +545,7 @@ export default function App() {
     try {
       await api<SendMessageResponse>('/api/rooms/' + encodeURIComponent(roomId) + '/messages', { method: 'POST', body });
       setComposer(newComposer());
-      await Promise.all([reloadBootstrap(true), loadMessages(roomId, { fromLive: true })]);
+      await Promise.all([reloadBootstrap(true), loadMessages(roomId)]);
       if (activeRoomRef.current === roomId) window.setTimeout(() => { const el = timelineRef.current; if (el) el.scrollTop = el.scrollHeight; }, 0);
     } catch (error) { pushToast(error instanceof Error ? error.message : '发送失败', 'error'); }
     finally { setSending(false); }
@@ -515,7 +581,7 @@ export default function App() {
       setJumpMessageId(messageId);
       if (roomId === activeRoomRef.current) {
         setHighlightMessageId(null);
-        void loadMessages(roomId, { fromLive: true });
+        void loadMessages(roomId);
       }
     }
   }
@@ -538,7 +604,7 @@ export default function App() {
     if (roomId !== activeRoomRef.current) selectRoom(roomId);
     if (messageId != null) {
       setJumpMessageId(messageId);
-      if (roomId === activeRoomRef.current) void loadMessages(roomId, { fromLive: true });
+      if (roomId === activeRoomRef.current) void loadMessages(roomId);
     }
   }
 
@@ -617,14 +683,28 @@ export default function App() {
           )}
         </div>
 
-        <button id="pause-button" type="button" className="top-action" data-action="toggle-pause" aria-pressed={paused} aria-label={paused ? '全局自动触发已暂停，点击恢复' : '自动触发已开启，点击全局暂停'} title={paused ? '全局自动触发已暂停；点击恢复' : '点击全局暂停自动触发'} onClick={() => { void toggleGlobalPause(); }}>
-          <Icon name={paused ? 'pause' : 'play'} size={16} /><span>{paused ? '已暂停' : '自动触发'}</span>
-        </button>
-        <button type="button" className="top-action top-action--console" data-action="open-console" aria-label="接入与触发" onClick={() => openConsole('access')} title="MCP 接入与自动触发设置">
-          <Icon name="plug" size={16} /><span>接入与触发</span>
-        </button>
-        <div className="connection-pill" data-state={wsStatus} title="浏览器与本地枢纽的实时连接" aria-live="polite">
-          <span className="connection-dot" /><span>{wsStatus === 'online' ? '实时连接' : wsStatus === 'offline' ? '正在重连' : '连接中'}</span>
+        <div className="topbar-controls">
+          <button
+            type="button"
+            className="top-action top-action--theme"
+            data-action="cycle-theme"
+            data-theme-mode={themeState.mode}
+            aria-label={'外观模式：' + themeLabel(themeState.mode, themeState.resolved) + '，点击切换'}
+            title={'当前：' + themeLabel(themeState.mode, themeState.resolved) + '（点击在自动 / 浅色 / 深色间切换）'}
+            onClick={handleCycleTheme}
+          >
+            <Icon name={themeState.mode === 'auto' ? 'monitor' : themeState.mode === 'dark' ? 'moon' : 'sun'} size={15} />
+            <span>{themeState.mode === 'auto' ? '自动' : themeState.mode === 'dark' ? '深色' : '浅色'}</span>
+          </button>
+          <button id="pause-button" type="button" className="top-action" data-action="toggle-pause" aria-pressed={paused} aria-label={paused ? '全局自动触发已暂停，点击恢复' : '自动触发已开启，点击全局暂停'} title={paused ? '全局自动触发已暂停；点击恢复' : '点击全局暂停自动触发'} onClick={() => { void toggleGlobalPause(); }}>
+            <Icon name={paused ? 'pause' : 'play'} size={15} /><span>{paused ? '已暂停' : '自动触发'}</span>
+          </button>
+          <button type="button" className="top-action top-action--console" data-action="open-console" aria-label="接入与触发" onClick={() => openConsole('access')} title="MCP 接入与自动触发设置">
+            <Icon name="plug" size={15} /><span>接入与触发</span>
+          </button>
+          <div className="connection-pill" data-state={wsStatus} title="浏览器与本地枢纽的实时连接" aria-live="polite">
+            <span className="connection-dot" /><span>{wsStatus === 'online' ? '实时连接' : wsStatus === 'offline' ? '正在重连' : '连接中'}</span>
+          </div>
         </div>
       </header>
 
@@ -666,7 +746,18 @@ export default function App() {
                     <p>在下面发第一条消息，或者 @ 一位成员开场。不同话题可以点左侧「+ 新建群聊」分开聊。</p>
                     <button type="button" className="button button--sm" onClick={() => copyRelay()}><Icon name="copy" size={14} />复制接力指令，邀请 Agent 加入</button>
                   </div>
-                ) : timeline}
+                ) : (
+                  <>
+                    {hasMoreMessages && (
+                      <div className="timeline-older">
+                        <button type="button" className="button button--sm" data-action="load-older" disabled={loadingOlder} onClick={() => { void loadOlderMessages(); }}>
+                          <Icon name="clock" size={13} />{loadingOlder ? '正在加载更早消息…' : '加载更早消息'}
+                        </button>
+                      </div>
+                    )}
+                    {timeline}
+                  </>
+                )}
               </div>
 
               <Composer room={roomForView} agents={agents} value={composer} replyTo={replyTargetMessage} sending={sending} textareaRef={textareaRef} onChange={setComposer} onSend={() => { void sendHumanMessage(); }} />

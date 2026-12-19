@@ -50,7 +50,8 @@ function formatInline(segment: string, mentionNames: string[]): string {
   html = html.replace(mentionPattern, '$1<span class="mention-token">@$2</span>');
   html = html.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (whole, label, href) => {
     let parsed: URL;
-    try { parsed = new URL(href); } catch { return whole; }
+    const rawHref = String(href).replaceAll('&amp;', '&');
+    try { parsed = new URL(rawHref); } catch { return whole; }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return whole;
     return '<a href="' + escapeHtml(parsed.href) + '" target="_blank" rel="noopener noreferrer">' + label + '</a>';
   });

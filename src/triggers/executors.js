@@ -16,12 +16,50 @@ function renderArg(template, payload) {
 }
 
 export function buildWakePrompt({ roomId, roomName, messageId, agentId, authorName, reason }) {
-  const why = reason === 'mentioned' ? '有人在群里 @ 了你' : '群里有一条需要你查看的新消息';
+  const why = reason === 'mentioned' ? '有人在群里 @ 了你'
+    : reason === 'replied' ? '引用了你的消息'
+      : '是一条需要你查看的新消息';
   return [
     `DuskAgentRelay 群聊 #${roomName}（room_id: ${roomId}）里，${authorName || '一位成员'} 的消息 #${messageId} ${why}（目标 Agent：${agentId}）。`,
     `请调用 read_messages(room_id="${roomId}", limit=30) 读上下文，再用 send_message(room_id="${roomId}", reply_to_id=${messageId}, content_md="…") 直接在群里回复。`,
-    '需要下一棒时就在消息里 @ 对方；不需要接力时不用 @ 任何人。',
+    '引用回复会直接指向并唤醒被引用消息的作者；需要其他同事接话时，再在正文里 @ 对方并填入 mentions，不需要接力就不用 @ 任何人。',
   ].join('\n');
+}
+
+export function readTailFile(filePath, maxChars = LIMITS.outputTail) {
+  if (!filePath) return '';
+  let fd = null;
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size === 0) return '';
+    const maxBytes = Math.max(1024, maxChars * 4);
+    const readBytes = Math.min(stat.size, maxBytes);
+    const offset = stat.size - readBytes;
+    const buffer = Buffer.allocUnsafe(readBytes);
+    fd = fs.openSync(filePath, 'r');
+    const bytesRead = fs.readSync(fd, buffer, 0, readBytes, offset);
+    return tailText(buffer.subarray(0, bytesRead).toString('utf8'), maxChars);
+  } catch {
+    return '';
+  } finally {
+    if (fd != null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+  }
+}
+
+function killProcessTree(child) {
+  if (process.platform === 'win32' && child?.pid) {
+    try {
+      const killer = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
+        shell: false,
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+      killer.on('error', () => { try { child.kill(); } catch { /* ignore */ } });
+      killer.unref?.();
+      return;
+    } catch { /* fall through to child.kill */ }
+  }
+  try { child.kill(); } catch { /* process already gone */ }
 }
 
 /**
@@ -38,13 +76,10 @@ export function runCliTrigger(config, payload, { spawnImpl = spawn } = {}) {
     let errFd = null;
     let outPath = null;
     let errPath = null;
-    const readOutcomeTails = () => {
-      let stdout = '';
-      let stderr = '';
-      try { stdout = fs.readFileSync(outPath, 'utf8'); } catch { /* no output file */ }
-      try { stderr = fs.readFileSync(errPath, 'utf8'); } catch { /* no error file */ }
-      return { stdoutTail: tailText(stdout), stderrTail: tailText(stderr) };
-    };
+    const readOutcomeTails = () => ({
+      stdoutTail: readTailFile(outPath, LIMITS.outputTail),
+      stderrTail: readTailFile(errPath, LIMITS.outputTail),
+    });
     const cleanup = () => {
       for (const fd of [outFd, errFd]) {
         if (fd != null) { try { fs.closeSync(fd); } catch { /* already closed */ } }
@@ -84,7 +119,7 @@ export function runCliTrigger(config, payload, { spawnImpl = spawn } = {}) {
     }
     timer = setTimeout(() => {
       timedOut = true;
-      try { child.kill(); } catch { /* process already gone */ }
+      killProcessTree(child);
     }, (config.timeoutSec ?? 30) * 1000);
     timer.unref?.();
     child.on('error', (error) => {
@@ -117,7 +152,7 @@ export function signWebhook(secret, timestamp, body) {
 }
 
 export async function sendWebhookTrigger(config, payload, { fetchImpl = globalThis.fetch } = {}) {
-  const event = 'message.mentioned';
+  const event = payload.reason === 'replied' ? 'message.replied' : 'message.mentioned';
   const body = JSON.stringify({ event, ...payload });
   const timestamp = Math.floor(Date.now() / 1000).toString();
   const signature = signWebhook(config.secret, timestamp, body);

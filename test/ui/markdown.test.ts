@@ -39,4 +39,10 @@ describe('safe chat Markdown renderer', () => {
     expect(html).toMatch(/<span class="mention-token">@Forge<\/span>/);
     expect(html).toContain('<code>@Atlas</code>');
   });
+
+  it('preserves query parameters with & in http links without double-escaping', () => {
+    const html = renderMarkdown('[搜索](https://example.com/search?a=1&b=2&c=3)');
+    expect(html).toContain('href="https://example.com/search?a=1&amp;b=2&amp;c=3"');
+    expect(html).not.toContain('&amp;amp;');
+  });
 });

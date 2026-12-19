@@ -1,6 +1,6 @@
 import readline from 'node:readline';
 
-import { AGENT_ID_RE } from './constants.js';
+import { AGENT_ID_RE, RESERVED_AGENT_IDS } from './constants.js';
 
 const HELP = [
   'DuskAgentRelay stdio shim',
@@ -30,8 +30,8 @@ export function parseShimArgs(argv) {
   }
   if (!agent) throw new Error('缺少 --agent <id>');
   agent = agent.trim().toLowerCase();
-  if (!AGENT_ID_RE.test(agent) || agent === 'human' || agent === 'system') {
-    throw new Error('--agent 只能是小写字母、数字、_、- 组成的非保留身份（不能是 human 或 system）');
+  if (!AGENT_ID_RE.test(agent) || RESERVED_AGENT_IDS.has(agent)) {
+    throw new Error('--agent 只能是小写字母、数字、_、- 组成的非保留身份（不能是 human、system 或 relay）');
   }
   let parsed;
   try { parsed = new URL(url); } catch { throw new Error('--url 不是有效 URL'); }
@@ -137,7 +137,12 @@ export function createShim({ argv, stdin = process.stdin, stdout = process.stdou
         if (isRequest) await emitRpcError(message.id, -32700, 'DuskAgentRelay 返回了无法解析的 JSON');
         return;
       }
-      for (const item of Array.isArray(decoded) ? decoded : [decoded]) await writeJson(item);
+      for (const item of Array.isArray(decoded) ? decoded : [decoded]) {
+        if (message.method === 'initialize' && item?.result && typeof item.result.protocolVersion === 'string') {
+          protocolVersion = item.result.protocolVersion;
+        }
+        await writeJson(item);
+      }
     } catch (error) {
       if (!connectionNoticeShown) {
         connectionNoticeShown = true;

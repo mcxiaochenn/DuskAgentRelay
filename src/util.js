@@ -1,4 +1,4 @@
-import { AGENT_ID_RE, LIMITS } from './constants.js';
+import { AGENT_ID_RE, LIMITS, RESERVED_AGENT_IDS } from './constants.js';
 
 export class AppError extends Error {
   constructor(message, { code = 'BAD_REQUEST', status = 400, details } = {}) {
@@ -29,17 +29,18 @@ export function nowIso(clock = () => new Date()) {
   return (value instanceof Date ? value : new Date(value)).toISOString();
 }
 
-export function normalizeAgentId(raw, { field = 'agent_id', reserved = false } = {}) {
+export function normalizeAgentId(raw, { field = 'agent_id', reserved = false, stripAt = false } = {}) {
   if (typeof raw !== 'string') {
     throw new AppError(`${field} 必须是字符串`, { code: 'INVALID_AGENT_ID' });
   }
-  const id = raw.trim().toLowerCase();
+  const trimmed = raw.trim();
+  const id = (stripAt ? trimmed.replace(/^@+/, '') : trimmed).toLowerCase();
   if (!AGENT_ID_RE.test(id)) {
     throw new AppError(`${field} 只能包含小写字母、数字、_ 和 -，长度 1–32，且以字母或数字开头`, {
       code: 'INVALID_AGENT_ID',
     });
   }
-  if (!reserved && (id === 'human' || id === 'system')) {
+  if (!reserved && RESERVED_AGENT_IDS.has(id)) {
     throw new AppError(`“${id}” 是保留身份，MCP 调用方不能使用`, { code: 'RESERVED_AGENT_ID' });
   }
   return id;
@@ -93,13 +94,13 @@ export function safeJson(value, fallback) {
   return parseJson(value, fallback);
 }
 
-export function uniqueNormalizedIds(value, field, max = LIMITS.mentions, { allowReserved = false } = {}) {
+export function uniqueNormalizedIds(value, field, max = LIMITS.mentions, { allowReserved = false, stripAt = false } = {}) {
   if (value == null) return [];
   if (!Array.isArray(value)) throw new AppError(`${field} 必须是字符串数组`, { code: 'VALIDATION_ERROR' });
   if (value.length > max) throw new AppError(`${field} 最多 ${max} 项`, { code: 'VALIDATION_ERROR' });
   const unique = [];
   for (const item of value) {
-    const id = normalizeAgentId(item, { field, reserved: allowReserved });
+    const id = normalizeAgentId(item, { field, reserved: allowReserved, stripAt });
     if (!unique.includes(id)) unique.push(id);
   }
   return unique;

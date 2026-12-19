@@ -19,3 +19,9 @@ Thumbs.db
 
 # Vite production build (run pnpm build)
 dist/
+build/
+release/
+DRA/
+src-tauri/target/
+src-tauri/binaries/
+src-tauri/gen/

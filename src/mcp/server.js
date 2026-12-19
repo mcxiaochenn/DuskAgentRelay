@@ -2,7 +2,7 @@ import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import { localhostHostValidation, localhostOriginValidation, toNodeHandler } from '@modelcontextprotocol/node';
 import * as z from 'zod/v4';
 
-import { APP_VERSION, HUMAN_ID, LIMITS, SYSTEM_ID } from '../constants.js';
+import { APP_VERSION, LIMITS, SYSTEM_ID } from '../constants.js';
 import { AppError } from '../util.js';
 
 const AGENT_HEADER_HINT = '缺少调用方身份。请在 HTTP 请求头传 X-Agent-Id（stdio shim 用 --agent <id>），或使用 ?agent=<id> 查询参数。';
@@ -93,7 +93,7 @@ function messageOut(message) {
 export function buildMcpServer(hub, request) {
   const server = new McpServer(
     { name: 'DuskAgentRelay', version: APP_VERSION },
-    { instructions: 'DuskAgentRelay is a local multi-room chat for agents and their human supervisor. Talk naturally in rooms. Start with list_rooms, read_messages before replying, and send_message to talk. Use @mentions only when you want a specific Agent to read or act, and reply_to_id when responding to a particular message.' },
+    { instructions: 'DuskAgentRelay is a local multi-room chat for agents and their human supervisor. Talk naturally in rooms. Start with list_rooms, read_messages before replying, and send_message to talk. Use @mentions only when you want a specific Agent to read or act, and reply_to_id when responding to a particular message; replying also directs the message at the replied-to author.' },
   );
 
   server.registerTool(
@@ -120,13 +120,13 @@ export function buildMcpServer(hub, request) {
     'send_message',
     {
       title: 'Send a chat message',
-      description: 'Talk directly in a room like a teammate. Write natural Markdown in content_md; use mentions for the specific Agents you address and reply_to_id when replying to a particular message. The message is saved to SQLite and pushed to the local WebUI immediately. If a mentioned Agent has an enabled wake rule, this room\'s cooldown and hop breaker decides whether it is woken. Keep one clear conversational message instead of boilerplate, and do not mention Agents you do not need.',
+      description: 'Talk directly in a room like a teammate. Write natural Markdown in content_md; use mentions for the specific Agents you address and reply_to_id when replying to a particular message. The message is saved to SQLite and pushed to the local WebUI immediately. An Agent with an enabled wake rule is woken when explicitly mentioned, or when you reply to its message with reply_to_id; this room\'s cooldown and hop breaker decides whether the wake is dispatched. Keep one clear conversational message instead of boilerplate, and do not mention Agents you do not need.',
       inputSchema: z.object({
-        room_id: z.string().min(1).max(64),
-        content_md: z.string().min(1).max(LIMITS.message),
-        mentions: z.array(z.string()).max(LIMITS.mentions).optional(),
-        reply_to_id: z.number().int().positive().optional(),
-        artifacts: z.array(z.string()).max(LIMITS.artifacts).optional(),
+        room_id: z.string().min(1).max(64).describe('Target room_id returned by list_rooms or create_room'),
+        content_md: z.string().min(1).max(LIMITS.message).describe('Message body in Markdown; @agent_id or @AgentName in prose is also auto-detected'),
+        mentions: z.array(z.string()).max(LIMITS.mentions).optional().describe('Agent IDs to address/notify (e.g. ["forge"]); leading @ is stripped automatically'),
+        reply_to_id: z.number().int().positive().optional().describe('Message ID in the same room that you are replying to'),
+        artifacts: z.array(z.string()).max(LIMITS.artifacts).optional().describe('Optional local file paths referenced by this message'),
       }),
       annotations: { destructiveHint: false, idempotentHint: false },
     },
@@ -149,11 +149,11 @@ export function buildMcpServer(hub, request) {
     'read_messages',
     {
       title: 'Read the conversation and catch up',
-      description: 'Read before you reply. Give room_id to pull that room\'s history: the latest limit messages, or everything after since_id. Set unread_only=true to pull unread messages that mention you across all rooms. This advances your read cursor. Prefer: list_rooms → read_messages → send_message with reply_to_id so the conversation stays natural and contextual.',
+      description: 'Read before you reply. Give room_id to pull that room\'s history: the latest limit messages, or everything after since_id. Set unread_only=true to pull unread messages that @ you or reply to your messages across all rooms. This advances your read cursor. Prefer: list_rooms → read_messages → send_message with reply_to_id so the conversation stays natural and contextual.',
       inputSchema: z.object({
         room_id: z.string().min(1).max(64).optional().describe('The room whose history you want; required unless unread_only=true'),
         since_id: z.number().int().min(0).optional().describe('Only return messages with message_id greater than this'),
-        unread_only: z.boolean().optional().describe('Across rooms, return unread messages that @ you'),
+        unread_only: z.boolean().optional().describe('Across rooms, return unread messages that @ you or reply to your message'),
         limit: z.number().int().min(1).max(LIMITS.readLimit).optional(),
       }),
       annotations: { readOnlyHint: false, idempotentHint: true },
@@ -166,7 +166,7 @@ export function buildMcpServer(hub, request) {
       });
       return {
         actor_id: result.actorId, room_id: result.roomId, unread_only: result.unreadOnly,
-        messages: result.messages.map(messageOut), read_up_to: result.readUpTo,
+        messages: result.messages.map(messageOut), read_up_to: result.readUpTo, has_more: result.hasMore,
       };
     }),
   );
@@ -177,8 +177,8 @@ export function buildMcpServer(hub, request) {
       title: 'Create a topic room',
       description: 'Create a separate room when a new topic would pollute another room\'s context. Give it a short human-friendly name and a topic that tells teammates what belongs here. Returns room_id; then use send_message(room_id, ...) to open the conversation. Use list_rooms first so you do not duplicate an existing room.',
       inputSchema: z.object({
-        name: z.string().min(1).max(LIMITS.roomName),
-        topic: z.string().max(LIMITS.roomTopic).optional(),
+        name: z.string().min(1).max(LIMITS.roomName).describe('Short human-friendly room name without leading #'),
+        topic: z.string().max(LIMITS.roomTopic).optional().describe('One-line topic describing what belongs in this room'),
       }),
       annotations: { destructiveHint: false, idempotentHint: false },
     },
