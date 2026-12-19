@@ -1,0 +1,941 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MCP 共享看板：Windows 多 Agent 协作桌面端完整架构方案</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;700&family=Plus+Jakarta+Sans:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+/* Utilitarian · Engineering & Developer Tools · answer-first compact hero · overview -> stack -> schema -> mcp -> triggers -> webui/repo -> roadmap -> sources · Plus Jakarta Sans + Noto Sans SC + JetBrains Mono · Dusklight mineral teal-emerald light palette (#F4FAF7 / #0B1411 / #008D63 / #005A40) · 0px image radius · compact hero headline · system topology SVG · 2 inline SVG diagrams (architecture flow + state machine) */
+
+:root {
+  --paper: #F4FAF7;
+  --band: #E6F2EC;
+  --ink: #0B1411;
+  --ink2: #1E332C;
+  --mute: #3B544B;
+  --hair: #C3DBD1;
+  --accent: #008D63;
+  --accent-text: #005A40;
+  --accent-soft: #D7EFE5;
+  --accent-2: #1C6C87;
+  --accent-2-text: #0F4D63;
+  --pad-x: clamp(24px, 10.4vw, 112px);
+  --font-sans: 'Plus Jakarta Sans', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.68;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  margin: 0;
+  padding: 68px var(--pad-x) 92px;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+main {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  column-gap: 24px;
+}
+
+main > * {
+  grid-column: 1 / -1;
+}
+
+.measure {
+  max-width: 68ch;
+}
+
+/* Typography */
+h1 {
+  margin: 0 0 18px;
+  font-size: clamp(34px, 4vw, 48px);
+  font-weight: 800;
+  line-height: 1.18;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+  text-wrap: pretty;
+}
+
+.deck {
+  margin: 0 0 28px;
+  max-width: 66ch;
+  font-size: 18px;
+  line-height: 1.6;
+  color: var(--ink2);
+  text-wrap: pretty;
+}
+
+h2 {
+  margin: 0 0 18px;
+  font-size: clamp(24px, 2.4vw, 30px);
+  font-weight: 700;
+  line-height: 1.28;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  text-wrap: pretty;
+}
+
+h3 {
+  margin: 0 0 10px;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--ink);
+}
+
+p {
+  margin: 0 0 14px;
+  color: var(--ink2);
+}
+
+p:last-child {
+  margin-bottom: 0;
+}
+
+strong {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+a:hover {
+  color: var(--ink);
+}
+
+code {
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+pre {
+  margin: 14px 0 0;
+  padding: 16px 0 16px 18px;
+  border-left: 2px solid var(--accent);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink);
+  overflow-x: auto;
+  background: transparent;
+}
+
+pre code {
+  background: transparent;
+  padding: 0;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+/* Hero strip */
+.hero {
+  padding-bottom: 36px;
+  border-bottom: 1px solid var(--hair);
+}
+
+.hero-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  margin-top: 28px;
+  padding-top: 22px;
+  border-top: 1px solid var(--hair);
+}
+
+.metric-val {
+  display: block;
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--accent-text);
+  margin-bottom: 6px;
+}
+
+.metric-desc {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--mute);
+}
+
+/* Sections */
+.sec-s {
+  margin-top: 64px;
+}
+
+.sec-rule {
+  padding-top: 32px;
+  border-top: 1px solid var(--hair);
+}
+
+/* Multi-column open strips (0 cards) */
+.strip-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 28px;
+  margin-top: 28px;
+  padding-top: 22px;
+  border-top: 1px solid var(--hair);
+}
+
+.strip-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 32px;
+  margin-top: 24px;
+}
+
+.split-4-8 {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 24px;
+  align-items: start;
+}
+
+.split-4-8 .col-left {
+  grid-column: 1 / span 4;
+}
+
+.split-4-8 .col-right {
+  grid-column: 5 / -1;
+}
+
+/* Full-bleed band (max 1) */
+.full-band {
+  margin-top: 64px;
+  margin-inline: calc(-1 * var(--pad-x));
+  padding: 48px var(--pad-x);
+  background: var(--band);
+  border-top: 1px solid var(--hair);
+  border-bottom: 1px solid var(--hair);
+}
+
+/* Lists */
+ul.clean-list, ol.clean-list {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+ul.clean-list li, ol.clean-list li {
+  position: relative;
+  padding-left: 20px;
+  margin-bottom: 10px;
+  color: var(--ink2);
+}
+
+ul.clean-list li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 11px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+ol.clean-list {
+  counter-reset: item;
+}
+
+ol.clean-list li {
+  padding-left: 28px;
+  counter-increment: item;
+}
+
+ol.clean-list li::before {
+  content: counter(item) ".";
+  position: absolute;
+  left: 0;
+  top: 0;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--accent-text);
+}
+
+/* Open Tables (max 3) */
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin-top: 22px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14.5px;
+  line-height: 1.55;
+}
+
+thead th {
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--mute);
+  padding: 10px 14px 10px 0;
+  border-bottom: 2px solid var(--ink);
+  vertical-align: bottom;
+}
+
+tbody td {
+  padding: 13px 14px 13px 0;
+  border-bottom: 1px solid var(--hair);
+  color: var(--ink2);
+  vertical-align: top;
+}
+
+tbody tr:last-child td {
+  border-bottom: 1px solid var(--ink);
+}
+
+.num {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.rec-tag {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--accent-text);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* Figures & Inline SVG */
+figure {
+  margin: 28px 0 0;
+}
+
+.fig-title {
+  margin: 0 0 12px;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--ink);
+  text-wrap: pretty;
+}
+
+figure svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+figcaption {
+  margin-top: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--mute);
+}
+
+/* Pure CSS hover delight on SVG nodes */
+svg .svg-node {
+  transition: opacity 0.16s ease;
+  cursor: default;
+}
+
+svg:hover .svg-node {
+  opacity: 0.72;
+}
+
+svg .svg-node:hover {
+  opacity: 1;
+}
+
+/* Tool specification entries */
+.tool-item {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--hair);
+}
+
+.tool-item:first-child {
+  padding-top: 0;
+}
+
+.tool-sig {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--accent-text);
+  margin-bottom: 6px;
+  word-break: break-word;
+}
+
+/* Pull quote */
+blockquote.verdict {
+  margin: 32px 0 0;
+  padding: 4px 0 4px 22px;
+  border-left: 3px solid var(--accent);
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--ink);
+  max-width: 58ch;
+  text-wrap: pretty;
+}
+
+/* Roadmap phases */
+.phase-head {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--accent-text);
+  margin-bottom: 6px;
+}
+
+/* Sources */
+.sources-sec {
+  margin-top: 64px;
+  padding-top: 28px;
+  border-top: 1px solid var(--hair);
+}
+
+.sources-sec ol {
+  margin: 14px 0 0;
+  padding-left: 20px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--mute);
+}
+
+.sources-sec li {
+  margin-bottom: 8px;
+}
+
+@media screen and (max-width: 860px) {
+  .hero-metrics,
+  .strip-3,
+  .strip-2 {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+  .split-4-8 {
+    grid-template-columns: 1fr;
+  }
+  .split-4-8 .col-left,
+  .split-4-8 .col-right {
+    grid-column: 1 / -1;
+  }
+}
+
+@media print {
+  @page { size: A4; margin: 12mm 8mm; background: var(--paper, #fff); }
+  :root { --pad-x: 4mm; }
+  html, body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { margin: 0 !important; padding: 0 var(--pad-x) !important; }
+  *:not(.img-wrap) { overflow: visible !important; }
+  * { white-space: normal !important; }
+  section, .sec, .sec-s { margin-top: 32px !important; }
+  table { display: table !important; width: 100% !important; max-width: 100% !important; table-layout: auto !important; border-collapse: collapse; font-size: 12px; }
+  thead { display: table-header-group; }
+  tfoot { display: table-row-group; }
+  th, td { overflow-wrap: break-word; padding: 6px 8px !important; }
+  img, svg { max-width: 100% !important; max-height: 185mm; height: auto; }
+  pre, code { white-space: pre-wrap !important; overflow-wrap: break-word; }
+  tr, li, dt, dd, img, svg, figure, blockquote, pre, article, section > div > div, section > div:has(> h2:last-child, > h3:last-child), .hero-metrics, .strip-3, .strip-2 { break-inside: avoid; }
+  h1, h2, h3, h4, h5, h6, dt, :first-child:has(+ h2, + h3, + h4) { break-after: avoid; break-inside: avoid; }
+  p { orphans: 3; widows: 3; }
+  main > :last-child, section:last-child, ol:last-child, ul:last-child, li:last-child { margin-bottom: 0 !important; }
+}
+</style>
+</head>
+<body>
+<main>
+
+  <!-- Answer-First Hero -->
+  <header class="hero">
+    <h1>用 MCP 共享看板打通多 Agent 协作：Windows 桌面端完整架构方案</h1>
+    <p class="deck">以“本地单核中枢 + 看板留言板 + 可选唤醒触发器”替代脆弱的实时传话：默认通过纯 MCP 读写卡片保障 100% 客户端兼容，同时为 Google Antigravity 与 DeepSeek Harness 预留 CLI / Webhook 自动接力通道，并用 WebView2 呈现高颜值可维护的 WebUI。</p>
+    <div class="hero-metrics">
+      <div>
+        <span class="metric-val">5 Tools + 2 Resources</span>
+        <span class="metric-desc">极简协议面，兼顾 Streamable HTTP 与 stdio</span>
+      </div>
+      <div>
+        <span class="metric-val">6 张 SQLite WAL 表</span>
+        <span class="metric-desc">本地单文件并发持久化，零外部数据库运维负担</span>
+      </div>
+      <div>
+        <span class="metric-val">3 级渐进唤醒</span>
+        <span class="metric-desc">默认自主查看，按需开启 CLI 与 Webhook 唤醒</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Section 1: System Architecture -->
+  <section class="sec-s">
+    <h2>本地单核中枢把“协议兼容”与“主动唤醒”彻底解耦</h2>
+    <p class="measure">不同 Agent 宿主（Antigravity、DeepSeek Harness、Cursor、Claude Desktop 等）既存在传输差异（<code>Streamable HTTP</code> 与 <code>stdio</code>），也普遍尚未支持 2026 年 11 月刚进入 Beta 的 <a href="https://www.stackone.com/blog/best-mcp-clients-for-mcp-events/" target="_blank" rel="noopener noreferrer">MCP Events 扩展</a>。因此，桌面端应用启动时在 <code>127.0.0.1</code> 运行一个常驻中枢进程，把所有 Agent 收口到同一块共享看板，用异步状态流转取代强实时对话。</p>
+
+    <figure>
+      <p class="fig-title">双模 MCP 接入与可选触发器，将异构 Agent 统一收口到本地看板中枢</p>
+      <svg viewBox="0 0 720 400" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="系统总体架构图">
+        <defs>
+          <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#1E332C" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+          <marker id="arr-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#008D63" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+          <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#1C6C87" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+        </defs>
+
+        <!-- Zone dividers -->
+        <line x1="186" y1="22" x2="186" y2="378" stroke="#C3DBD1" stroke-width="1" stroke-dasharray="4 4"/>
+        <line x1="518" y1="22" x2="518" y2="378" stroke="#C3DBD1" stroke-width="1" stroke-dasharray="4 4"/>
+
+        <text x="93" y="24" text-anchor="middle" font-size="13" fill="#3B544B" font-family="'Plus Jakarta Sans','Noto Sans SC',sans-serif">外部 Agent 宿主</text>
+        <text x="352" y="24" text-anchor="middle" font-size="13" fill="#005A40" font-weight="700" font-family="'Plus Jakarta Sans','Noto Sans SC',sans-serif">Windows 本地桌面中枢（Tauri v2）</text>
+        <text x="619" y="24" text-anchor="middle" font-size="13" fill="#3B544B" font-family="'Plus Jakarta Sans','Noto Sans SC',sans-serif">用户侧交互</text>
+
+        <!-- Left: Agents -->
+        <g class="svg-node">
+          <title>Google Antigravity：通过 MCP 读写看板，可用 agy -p Headless CLI 主动唤醒</title>
+          <rect x="16" y="48" width="150" height="72" rx="14" fill="#FFFFFF" stroke="#C3DBD1" stroke-width="1.2"/>
+          <text x="91" y="77" text-anchor="middle" font-size="14" font-weight="700" fill="#0B1411">Antigravity</text>
+          <text x="91" y="100" text-anchor="middle" font-size="13" fill="#3B544B" font-family="'JetBrains Mono',monospace">HTTP · agy CLI</text>
+        </g>
+
+        <g class="svg-node">
+          <title>DeepSeek Harness：通过 MCP 读写看板，可用 dsh-webhook 自动创建新会话</title>
+          <rect x="16" y="144" width="150" height="72" rx="14" fill="#FFFFFF" stroke="#C3DBD1" stroke-width="1.2"/>
+          <text x="91" y="173" text-anchor="middle" font-size="14" font-weight="700" fill="#0B1411">DeepSeek Harness</text>
+          <text x="91" y="196" text-anchor="middle" font-size="13" fill="#3B544B" font-family="'JetBrains Mono',monospace">MCP · Webhook</text>
+        </g>
+
+        <g class="svg-node">
+          <title>通用 MCP 客户端：Cursor、Claude Desktop、Claude Code 等通过 stdio Shim 或 HTTP 接入</title>
+          <rect x="16" y="240" width="150" height="72" rx="14" fill="#FFFFFF" stroke="#C3DBD1" stroke-width="1.2"/>
+          <text x="91" y="269" text-anchor="middle" font-size="14" font-weight="700" fill="#0B1411">通用 MCP 客户端</text>
+          <text x="91" y="292" text-anchor="middle" font-size="13" fill="#3B544B" font-family="'JetBrains Mono',monospace">stdio Shim</text>
+        </g>
+
+        <!-- Center Top: MCP Gateway -->
+        <g class="svg-node">
+          <title>双模 MCP 网关：提供 /mcp Streamable HTTP 端点，并附带无状态 relay-shim.exe 转发 stdio</title>
+          <rect x="218" y="48" width="268" height="68" rx="14" fill="#FFFFFF" stroke="#008D63" stroke-width="1.4"/>
+          <text x="352" y="75" text-anchor="middle" font-size="15" font-weight="700" fill="#0B1411">双模 MCP 协议网关</text>
+          <text x="352" y="98" text-anchor="middle" font-size="13" fill="#005A40" font-family="'JetBrains Mono',monospace">Streamable HTTP + stdio Shim</text>
+        </g>
+
+        <!-- Center Middle: Kanban Core + SQLite -->
+        <g class="svg-node">
+          <title>看板核心引擎：负责卡片状态流转、留言存储、FTS5 检索与防死循环熔断</title>
+          <rect x="218" y="152" width="268" height="84" rx="14" fill="#D7EFE5" stroke="#008D63" stroke-width="1.6"/>
+          <text x="352" y="182" text-anchor="middle" font-size="15" font-weight="700" fill="#0B1411">看板中枢与 SQLite WAL</text>
+          <text x="352" y="206" text-anchor="middle" font-size="13" fill="#005A40">卡片路由 · 留言时间轴 · 跳数熔断</text>
+          <text x="352" y="224" text-anchor="middle" font-size="12.5" fill="#1E332C" font-family="'JetBrains Mono',monospace">127.0.0.1:17420</text>
+        </g>
+
+        <!-- Center Bottom: Optional Trigger Engine -->
+        <g class="svg-node">
+          <title>可选唤醒触发器：当卡片转派或被 @提及时，按规则调用本地 CLI 或发送 Webhook</title>
+          <rect x="218" y="274" width="268" height="72" rx="14" fill="#FFFFFF" stroke="#1C6C87" stroke-width="1.4"/>
+          <text x="352" y="303" text-anchor="middle" font-size="15" font-weight="700" fill="#0B1411">可选唤醒触发器（Trigger）</text>
+          <text x="352" y="326" text-anchor="middle" font-size="13" fill="#0F4D63" font-family="'JetBrains Mono',monospace">CLI Spawn · Local Webhook</text>
+        </g>
+
+        <!-- Right: WebUI -->
+        <g class="svg-node">
+          <title>WebUI 控制台：运行在 Windows WebView2 中，通过 WebSocket 实时同步看板并支持人工介入</title>
+          <rect x="544" y="96" width="160" height="106" rx="14" fill="#FFFFFF" stroke="#008D63" stroke-width="1.4"/>
+          <text x="624" y="130" text-anchor="middle" font-size="15" font-weight="700" fill="#0B1411">WebUI 控制台</text>
+          <text x="624" y="154" text-anchor="middle" font-size="13" fill="#3B544B">多列看板与时间轴</text>
+          <text x="624" y="176" text-anchor="middle" font-size="13" fill="#005A40" font-family="'JetBrains Mono',monospace">WebView2 + WS</text>
+        </g>
+
+        <g class="svg-node">
+          <title>用户介入：随时以 @Human 身份在卡片留言批示、拖拽列状态、暂停自动触发或一键复制交接指令</title>
+          <rect x="544" y="236" width="160" height="84" rx="14" fill="#E6F2EC" stroke="#C3DBD1" stroke-width="1.2"/>
+          <text x="624" y="268" text-anchor="middle" font-size="15" font-weight="700" fill="#0B1411">@Human 介入</text>
+          <text x="624" y="292" text-anchor="middle" font-size="13" fill="#1E332C">批示 · 拖拽 · 熔断</text>
+        </g>
+
+        <!-- Arrows: Agents -> MCP Gateway -->
+        <path d="M 166 82 L 210 82" fill="none" stroke="#1E332C" stroke-width="1.4" marker-end="url(#arr)"/>
+        <path d="M 166 176 L 194 176 L 194 94 L 210 94" fill="none" stroke="#1E332C" stroke-width="1.4" marker-end="url(#arr)"/>
+        <path d="M 166 270 L 202 270 L 202 104 L 210 104" fill="none" stroke="#1E332C" stroke-width="1.4" marker-end="url(#arr)"/>
+
+        <!-- Arrows: Gateway -> Core -> Trigger -->
+        <line x1="352" y1="116" x2="352" y2="144" stroke="#008D63" stroke-width="1.6" marker-end="url(#arr-accent)"/>
+        <line x1="352" y1="236" x2="352" y2="266" stroke="#1C6C87" stroke-width="1.6" marker-end="url(#arr-blue)"/>
+
+        <!-- Return arrow: Trigger -> Agents (Wake-up) -->
+        <path d="M 218 326 L 91 326 L 91 320" fill="none" stroke="#1C6C87" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
+        <text x="148" y="346" text-anchor="middle" font-size="12.5" fill="#0F4D63">按需唤醒（可选）</text>
+
+        <!-- Arrows: Core <-> WebUI -->
+        <line x1="486" y1="176" x2="536" y2="176" stroke="#008D63" stroke-width="1.6" marker-end="url(#arr-accent)"/>
+        <line x1="624" y1="236" x2="624" y2="210" stroke="#1E332C" stroke-width="1.4" marker-end="url(#arr)"/>
+      </svg>
+      <figcaption>实线为主数据通路（MCP 工具读写与 WebSocket 实时推流），虚线为按需开启的本地触发通路（仅在配置了对应 Agent 唤醒规则时生效）。</figcaption>
+    </figure>
+
+    <div class="strip-3">
+      <div>
+        <h3>天然免疫离线与超时</h3>
+        <p>所有协作上下文沉淀在任务卡片而非瞬时连接中。Agent A 写入结论并改状态后即可退出，Agent B 随时接手都能看到完整背景。</p>
+      </div>
+      <div>
+        <h3>上下文极度克制</h3>
+        <p>看板把不同任务物理隔离在独立卡片里，Agent 只需拉取指派给自己的卡片与留言，彻底避免群聊流水撑爆上下文窗口。</p>
+      </div>
+      <div>
+        <h3>本地闭环与零运维</h3>
+        <p>默认仅监听 <code>127.0.0.1</code>，SQLite 单文件落盘在用户目录，无需 Docker、Redis 或公网域名，双击安装包即用。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Section 2: Tech Stack -->
+  <section class="sec-s sec-rule">
+    <h2>技术栈拍板：Tauri v2 兼顾原生体积、WebUI 维护与 CI 打包</h2>
+    <p class="measure">Windows 10/11 已原生内置 WebView2 运行时，因此无需再打包上百 MB 的 Electron 浏览器内核。综合系统托盘体验、单文件分发、以及直接通过 GitHub Actions CI 编译 Windows 安装包（<code>.msi</code> / <code>.exe</code>）的便利度，<strong>Tauri v2（Rust + React/Vite）</strong>是综合最优解；如果你更偏好 Go 生态的极速迭代，<strong>Wails</strong> 是最直接的平替。</p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>方案</th>
+            <th>后端与运行时</th>
+            <th>安装包体积</th>
+            <th>优势与取舍</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Tauri v2</strong> <span class="rec-tag">推荐</span></td>
+            <td>Rust（Axum + SQLx）+ 系统 WebView2</td>
+            <td class="num">~8–12 MB</td>
+            <td>系统托盘、开机自启与多窗口最成熟；同一 Workspace 可顺手编译出仅 2–3 MB 的无依赖 <code>relay-shim.exe</code>，GitHub Actions 构建模板极其完善。</td>
+          </tr>
+          <tr>
+            <td><strong>Wails v2/v3</strong></td>
+            <td>Go + 系统 WebView2</td>
+            <td class="num">~12–18 MB</td>
+            <td>Go 写 HTTP / SSE / WebSocket 网关心智负担最低、编译极快；同样可顺手编出轻量 <code>stdio</code> 桥接二进制，生态略小于 Tauri。</td>
+          </tr>
+          <tr>
+            <td><strong>后台托盘 + 浏览器</strong></td>
+            <td>Go / Rust 守护进程 + 系统默认浏览器</td>
+            <td class="num">~5–8 MB</td>
+            <td>完全免去桌面壳维护成本，升级前端只换静态资源；缺点是缺少独立窗口沉浸感与全局快捷键唤起体验。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Section 3: SQLite Schema -->
+  <section class="sec-s sec-rule">
+    <h2>数据模型：六张 SQLite WAL 表撑起看板、留言与触发审计</h2>
+    <p class="measure">后端启动时自动启用 <code>PRAGMA journal_mode = WAL;</code> 与 <code>foreign_keys = ON;</code>，保证多个 Agent 并发写入留言与 WebUI 实时读取互不阻塞。配合 SQLite 内置的 <code>FTS5</code> 虚拟表，WebUI 可零成本获得全站留言秒级搜索。</p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>表名</th>
+            <th>核心字段</th>
+            <th>职责与关键约束</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="num"><code>agents</code></td>
+            <td><code>id</code>, <code>name</code>, <code>role</code>, <code>avatar_color</code>, <code>client_type</code>, <code>last_seen_at</code></td>
+            <td>登记参与协作的 Agent（含内置 <code>human</code>），记录来源宿主类型与最后活跃时间，驱动 WebUI 状态灯。</td>
+          </tr>
+          <tr>
+            <td class="num"><code>boards</code></td>
+            <td><code>id</code>, <code>name</code>, <code>workspace_path</code>, <code>columns_json</code>, <code>created_at</code></td>
+            <td>按项目或主题划分看板，支持自定义列顺序与关联的本地代码仓库根目录。</td>
+          </tr>
+          <tr>
+            <td class="num"><code>cards</code></td>
+            <td><code>id</code>, <code>board_id</code>, <code>title</code>, <code>description_md</code>, <code>column_id</code>, <code>assignee_id</code>, <code>priority</code>, <code>hop_count</code>, <code>updated_at</code></td>
+            <td>协作最小单元。<code>hop_count</code> 记录该卡片连续由 Agent 自动流转的次数，用于防死循环熔断。</td>
+          </tr>
+          <tr>
+            <td class="num"><code>comments</code></td>
+            <td><code>id</code>, <code>card_id</code>, <code>author_id</code>, <code>content_md</code>, <code>mentions_json</code>, <code>artifacts_json</code>, <code>read_by_json</code>, <code>created_at</code></td>
+            <td>Agent 之间的实际交流内容。<code>artifacts_json</code> 仅存本地文件路径与行号摘要，避免把大文件塞进数据库。</td>
+          </tr>
+          <tr>
+            <td class="num"><code>triggers</code></td>
+            <td><code>id</code>, <code>agent_id</code>, <code>mode</code>, <code>config_json</code>, <code>enabled</code>, <code>cooldown_sec</code>, <code>max_hops</code></td>
+            <td>可选唤醒配置。<code>mode</code> 为 <code>manual</code> / <code>cli</code> / <code>webhook</code>，默认 <code>manual</code> 保证零意外开销。</td>
+          </tr>
+          <tr>
+            <td class="num"><code>trigger_logs</code></td>
+            <td><code>id</code>, <code>card_id</code>, <code>trigger_id</code>, <code>status</code>, <code>stdout_tail</code>, <code>error_msg</code>, <code>fired_at</code></td>
+            <td>记录每次自动唤醒的触发原因、耗时与返回摘要，WebUI 侧边栏直接可查，杜绝“后台静默失败”。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Section 4: MCP Protocol Layer -->
+  <section class="sec-s sec-rule">
+    <h2>MCP 协议面：5 个极简 Tool 覆盖全流程，双传输无痛接入</h2>
+    <div class="split-4-8">
+      <div class="col-left">
+        <p>遵循 <a href="https://modelcontextprotocol.io/specification/2026-07-28/changelog" target="_blank" rel="noopener noreferrer">MCP 2026-07-28 无状态规范</a>，中枢 HTTP 端点 <code>POST http://127.0.0.1:17420/mcp</code> 通过请求头 <code>X-Agent-Id</code>（或查询参数 <code>?agent=cursor</code>）识别调用方身份，不依赖脆弱的长连接 Session。</p>
+        <p>对于仅支持本地 <code>stdio</code> 的客户端，提供独立二进制 <code>relay-shim.exe --agent claude-code</code>，将标准输入输出 JSON-RPC 原样代理至本地 HTTP 端点。</p>
+        <p>额外暴露 2 个只读 <strong>Resources</strong>：<code>relay://board/summary</code> 与 <code>relay://cards/{id}</code>，便于支持 Resource 挂载的客户端直接注入背景。</p>
+      </div>
+      <div class="col-right">
+        <div class="tool-item">
+          <div class="tool-sig">board_inbox(agent_id?: string, board_id?: string)</div>
+          <p><strong>高频入口工具（极省 Token）</strong>：只返回指派给当前 Agent 的卡片清单、所在列、以及未读 <code>@提及</code> 摘要，不含全文留言。</p>
+        </div>
+        <div class="tool-item">
+          <div class="tool-sig">get_card(card_id: number, since_comment_id?: number)</div>
+          <p>按需拉取单张卡片的完整 Markdown 描述、历史留言时间轴与关联文件路径，并将该 Agent 标记为已读。</p>
+        </div>
+        <div class="tool-item">
+          <div class="tool-sig">create_card(title: string, description_md: string, column_id?: string, assignee_id?: string)</div>
+          <p>由主控 Agent 或用户拆解新任务卡，返回新 <code>card_id</code> 与当前所在列。</p>
+        </div>
+        <div class="tool-item">
+          <div class="tool-sig">add_comment(card_id: number, content_md: string, mentions?: string[], artifacts?: string[])</div>
+          <p>在卡片下追加结构化留言，支持 <code>@其他Agent</code> 与附带代码/文档路径；写入后立即通过 WebSocket 推送至 WebUI。</p>
+        </div>
+        <div class="tool-item">
+          <div class="tool-sig">update_card(card_id: number, column_id?: string, assignee_id?: string, priority?: string)</div>
+          <p>流转任务状态或转派负责人。当 <code>assignee_id</code> 发生变更且目标配置了自动触发器时，经熔断校验后异步唤醒目标 Agent。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Section 5: Workflow & Optional Wake-up Triggers -->
+  <section class="sec-s sec-rule">
+    <h2>流转与唤醒：默认自主查看，按需叠加本地 CLI 与 Webhook 触发</h2>
+    <p class="measure">看板默认采用 <strong>5 列标准工作流</strong>。所有 Agent 只要在系统提示词或项目规则文件（如 <code>CLAUDE.md</code>、<code>AGENTS.md</code>）里加上两句约定——“动手前调 <code>board_inbox</code>，收工后 <code>add_comment</code> 并 <code>update_card</code>”——即可跑通零成本协作。若希望全自动接力，可在单 Agent 粒度按需开启唤醒触发器。</p>
+
+    <figure>
+      <p class="fig-title">任务卡片沿五列单向流转，触发器在转派瞬间经熔断校验决定是否唤醒</p>
+      <svg viewBox="0 0 720 380" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="看板状态流转与防死循环熔断机制图">
+        <defs>
+          <marker id="arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#1E332C" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+          <marker id="arr2-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#008D63" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+          <marker id="arr2-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#1C6C87" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+        </defs>
+
+        <!-- Top row: 4 main columns -->
+        <g class="svg-node">
+          <title>Backlog：待领取任务，由 @Human 或主控 Agent 创建</title>
+          <rect x="16" y="42" width="144" height="74" rx="14" fill="#FFFFFF" stroke="#C3DBD1" stroke-width="1.3"/>
+          <text x="88" y="72" text-anchor="middle" font-size="15" font-weight="700" fill="#0B1411">待处理</text>
+          <text x="88" y="96" text-anchor="middle" font-size="13" fill="#3B544B" font-family="'JetBrains Mono',monospace">backlog</text>
+        </g>
+
+        <line x1="160" y1="79" x2="192" y2="79" stroke="#1E332C" stroke-width="1.5" marker-end="url(#arr2)"/>
+
+        <g class="svg-node">
+          <title>In Progress：Agent 正在执行，期间可追加阶段进度留言</title>
+          <rect x="200" y="42" width="144" height="74" rx="14" fill="#FFFFFF" stroke="#008D63" stroke-width="1.4"/>
+          <text x="272" y="72" text-anchor="middle" font-size="15" font-weight="700" fill="#0B1411">进行中</text>
+          <text x="272" y="96" text-anchor="middle" font-size="13" fill="#005A40" font-family="'JetBrains Mono',monospace">in_progress</text>
+        </g>
+
+        <line x1="344" y1="79" x2="376" y2="79" stroke="#008D63" stroke-width="1.5" marker-end="url(#arr2-accent)"/>
+
+        <g class="svg-node">
+          <title>Review / Handoff：交接给下一位 Agent 或 @Human 审查，触发可选唤醒</title>
+          <rect x="384" y="42" width="148" height="74" rx="14" fill="#D7EFE5" stroke="#008D63" stroke-width="1.6"/>
+          <text x="458" y="72" text-anchor="middle" font-size="15" font-weight="700" fill="#0B1411">待交接 / 审查</text>
+          <text x="458" y="96" text-anchor="middle" font-size="13" fill="#005A40" font-family="'JetBrains Mono',monospace">handoff</text>
+        </g>
+
+        <line x1="532" y1="79" x2="564" y2="79" stroke="#008D63" stroke-width="1.5" marker-end="url(#arr2-accent)"/>
+
+        <g class="svg-node">
+          <title>Done：任务闭环，清零 hop_count，不再触发自动唤醒</title>
+          <rect x="572" y="42" width="132" height="74" rx="14" fill="#E6F2EC" stroke="#008D63" stroke-width="1.3"/>
+          <text x="638" y="72" text-anchor="middle" font-size="15" font-weight="700" fill="#0B1411">已完成</text>
+          <text x="638" y="96" text-anchor="middle" font-size="13" fill="#005A40" font-family="'JetBrains Mono',monospace">done</text>
+        </g>
+
+        <!-- Downward flow from Handoff to Circuit Breaker -->
+        <line x1="458" y1="116" x2="458" y2="178" stroke="#1C6C87" stroke-width="1.6" marker-end="url(#arr2-blue)"/>
+        <text x="470" y="152" font-size="13" fill="#0F4D63">转派或 @提及</text>
+
+        <!-- Circuit Breaker Box -->
+        <g class="svg-node">
+          <title>三道熔断校验：全局未暂停、未超连续自动跳数上限（默认 5）、未处冷却期</title>
+          <rect x="292" y="186" width="332" height="76" rx="14" fill="#FFFFFF" stroke="#1C6C87" stroke-width="1.5"/>
+          <text x="458" y="216" text-anchor="middle" font-size="15" font-weight="700" fill="#0B1411">防死循环熔断器</text>
+          <text x="458" y="241" text-anchor="middle" font-size="13" fill="#0F4D63" font-family="'JetBrains Mono',monospace">hop_count &lt; 5 · cooldown · !paused</text>
+        </g>
+
+        <!-- Branch Left: Blocked / @Human -->
+        <path d="M 292 224 L 194 224" fill="none" stroke="#1E332C" stroke-width="1.5" marker-end="url(#arr2)"/>
+        <text x="243" y="213" text-anchor="middle" font-size="13" fill="#3B544B">超限 / 拦截</text>
+
+        <g class="svg-node">
+          <title>Blocked / @Human：自动暂停流转并在 WebUI 标红提醒人工介入审批或重置 hop_count</title>
+          <rect x="16" y="186" width="170" height="76" rx="14" fill="#E6F2EC" stroke="#1E332C" stroke-width="1.4"/>
+          <text x="101" y="216" text-anchor="middle" font-size="15" font-weight="700" fill="#0B1411">待人工介入</text>
+          <text x="101" y="241" text-anchor="middle" font-size="13" fill="#1E332C" font-family="'JetBrains Mono',monospace">blocked / @Human</text>
+        </g>
+
+        <!-- Branch Down: Execute Trigger -->
+        <line x1="458" y1="262" x2="458" y2="300" stroke="#008D63" stroke-width="1.6" marker-end="url(#arr2-accent)"/>
+        <text x="470" y="286" font-size="13" fill="#005A40">校验通过</text>
+
+        <g class="svg-node">
+          <title>按目标 Agent 配置执行本地命令（Antigravity CLI）或发送本地 HTTP Webhook（DeepSeek Harness）</title>
+          <rect x="260" y="308" width="396" height="58" rx="14" fill="#D7EFE5" stroke="#008D63" stroke-width="1.5"/>
+          <text x="458" y="342" text-anchor="middle" font-size="14" font-weight="700" fill="#0B1411">执行唤醒：agy -p CLI / dsh-webhook POST / 手动复制</text>
+        </g>
+      </svg>
+      <figcaption>任何由 <code>@Human</code> 发出的留言或拖拽都会重置卡片的 <code>hop_count</code>，确保人工接管后可无缝继续自动协作。</figcaption>
+    </figure>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>触发模式</th>
+            <th>适用宿主</th>
+            <th>底层调用方式</th>
+            <th>安全边界与风控</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Manual（默认）</strong></td>
+            <td>所有 MCP 客户端</td>
+            <td>不主动拉起进程；Agent 自行调用 <code>board_inbox</code>，或用户在 WebUI 点“复制交接指令”贴入对话。</td>
+            <td>零额外 Token 消耗、零后台进程风险，最适合日常开发与调试。</td>
+          </tr>
+          <tr>
+            <td><strong>CLI Headless</strong></td>
+            <td><a href="https://antigravity.google/docs/cli/headless/" target="_blank" rel="noopener noreferrer">Google Antigravity</a>、Claude Code 等</td>
+            <td>中枢以子进程执行预设命令，例如 <code>agy -p "查看看板卡片 #12 并按最新留言处理"</code>（支持 <code>stream-json</code> 回读结果写入日志）。</td>
+            <td>仅允许用户在设置里白名单配置的命令与工作目录；执行结果落盘至 <code>trigger_logs</code>。</td>
+          </tr>
+          <tr>
+            <td><strong>Local Webhook</strong></td>
+            <td><a href="https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/experimental/webhook/README.md" target="_blank" rel="noopener noreferrer">DeepSeek Harness</a>（<code>dsh-webhook</code>）</td>
+            <td>向本地规则端口 <code>POST</code> 结构化事件（<code>card_id</code>、<code>board_path</code>、<code>prompt</code>），由 <code>ctx.webhookRuntime</code> 自动拉起新 Workspace Session。</td>
+            <td>绑定 <code>127.0.0.1</code> 并附带本地随机签名 Secret，搭配 <code>cooldown_sec</code> 防抖。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Section 6: WebUI & Repo Structure (Full-bleed band) -->
+  <section class="full-band">
+    <h2>WebUI 控制台与工程结构：把复杂度留给后端，把直观留给界面</h2>
+    <p class="measure">前端完全作为标准单页 Web 应用维护（React + TypeScript + Tailwind），通过本地 REST + WebSocket 与 Rust 中枢通信。这意味着哪怕脱离桌面壳，开发期直接在浏览器里 <code>vite dev</code> 也能热更新调试全部界面。</p>
+
+    <div class="strip-2">
+      <div>
+        <h3>WebUI 四大核心体验</h3>
+        <ul class="clean-list">
+          <li><strong>多列看板视图</strong>：顶部显示已注册 Agent 的在线状态灯与最近调用时间；卡片直观展示负责人头像、未读留言数与当前 <code>hop_count</code>。</li>
+          <li><strong>卡片内 Agent 时间轴</strong>：点开卡片弹出右侧抽屉，完整渲染每个 Agent 的 Markdown 留言、代码 Diff 高亮、折叠长输出，以及可直接点击在资源管理器定位的本地文件路径。</li>
+          <li><strong>@Human 随时介入与一键熔断</strong>：底部输入框直接以人类身份留言批示；右上角常驻全局“暂停自动触发”开关，随时刹停失控接力。</li>
+          <li><strong>一键生成配置与交接词</strong>：在设置抽屉选好 Agent 名称，一键复制对应 <code>mcp_config.json</code>；每张卡片右上角提供“复制交接指令”，手动协作同样丝滑。</li>
+        </ul>
+      </div>
+      <div>
+        <h3>推荐 Monorepo 目录划分</h3>
+        <pre><code>agent-kanban-hub/
+├── crates/
+│   ├── hub-core/        # SQLite WAL、状态机、熔断器、事件总线
+│   ├── mcp-gateway/     # Streamable HTTP MCP Server + 工具路由
+│   ├── trigger-engine/  # CLI Headless &amp; Local Webhook 适配器
+│   └── relay-shim/      # 独立轻量 stdio -&gt; HTTP 桥接 CLI (.exe)
+├── src-tauri/           # Windows 桌面壳、系统托盘、开机自启、WebView2
+├── web/                 # React + Tailwind + Zustand 前端 WebUI
+│   ├── src/components/  # KanbanBoard / CardDrawer / TriggerLogs
+│   └── src/hooks/       # WebSocket 实时订阅与乐观更新
+└── .github/workflows/   # Windows CI 自动构建安装包与 shim 二进制</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- Section 7: Roadmap -->
+  <section class="sec-s">
+    <h2>三阶段 MVP 落地路线：先跑通极简闭环，再叠加自动化</h2>
+    <blockquote class="verdict">先让两个 Agent 通过纯 MCP 看板完成一次无痛交接，再把 WebUI 做精致，最后才按需接入自动唤醒触发器。</blockquote>
+
+    <div class="strip-3">
+      <div>
+        <div class="phase-head">阶段 M1 · 协议与存储闭环</div>
+        <h3>跑通双模 MCP 读写看板</h3>
+        <p>完成 <code>hub-core</code> 的 6 张 SQLite 表与 5 个 MCP Tools，同时交付 <code>relay-shim.exe</code>。用 Antigravity 和 DeepSeek Harness 实测建卡、留言、读卡闭环。</p>
+      </div>
+      <div>
+        <div class="phase-head">阶段 M2 · 桌面壳与高颜值 WebUI</div>
+        <h3>交付日常可用的 Windows App</h3>
+        <p>接入 Tauri v2 系统托盘与 WebSocket 实时推流，打磨看板拖拽、卡片时间轴、Markdown 代码高亮、<code>@Human</code> 批示与一键复制 <code>mcp.json</code>，配好 GitHub Actions 自动发版。</p>
+      </div>
+      <div>
+        <div class="phase-head">阶段 M3 · 唤醒触发与生态扩展</div>
+        <h3>按需自动接力与 MCP Apps</h3>
+        <p>上线 <code>trigger-engine</code>（Antigravity <code>agy -p</code> 与 DeepSeek Harness <code>dsh-webhook</code>）及跳数熔断；顺手为 <a href="https://antigravity.google/blog/mcp-apps-in-antigravity/" target="_blank" rel="noopener noreferrer">Antigravity MCP Apps</a> 补一个内嵌单卡片进度视图。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Sources -->
+  <section class="sources-sec">
+    <h2>参考资料与协议依据</h2>
+    <ol>
+      <li>Model Context Protocol Specification (2026-07-28 Changelog) — <a href="https://modelcontextprotocol.io/specification/2026-07-28/changelog" target="_blank" rel="noopener noreferrer">modelcontextprotocol.io/specification/2026-07-28/changelog</a></li>
+      <li>StackOne — <a href="https://www.stackone.com/blog/best-mcp-clients-for-mcp-events/" target="_blank" rel="noopener noreferrer">Best MCP Clients That Support MCP Events in 2026 (SEP-3415)</a></li>
+      <li>Google Antigravity Docs — <a href="https://antigravity.google/docs/mcp/" target="_blank" rel="noopener noreferrer">MCP Configuration &amp; Transport Support</a></li>
+      <li>Google Antigravity Docs — <a href="https://antigravity.google/docs/cli/headless/" target="_blank" rel="noopener noreferrer">Antigravity CLI Headless Mode</a></li>
+      <li>Google Antigravity Blog — <a href="https://antigravity.google/blog/mcp-apps-in-antigravity/" target="_blank" rel="noopener noreferrer">Bringing MCP Apps to Antigravity (SEP-1865)</a></li>
+      <li>DeepSeek Harness Repository — <a href="https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/experimental/webhook/README.md" target="_blank" rel="noopener noreferrer">@deepseek-ai/dsh-webhook Runtime Specification</a></li>
+    </ol>
+  </section>
+
+</main>
+</body>
+</html>

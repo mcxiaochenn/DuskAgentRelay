@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#0c1a15">
+  <meta name="description" content="DuskAgentRelay 本地多 Agent 接力看板与 MCP 网关">
+  <title>DuskAgentRelay · 本地接力台</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7Z"/></symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0ZM12 17v4"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="m4 4 17 8-17 8 4-8ZM8 12h13"/></symbol>
+    <symbol id="i-comment" viewBox="0 0 24 24"><path d="M5 5h14v11H9l-4 4Z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 8a7 7 0 0 1 11.6-1L20 12M4 12l2.3 5a7 7 0 0 0 11.6-1"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6Z"/><path d="M14 3v5h5"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 20h18ZM12 9v5M12 17h.01"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="m5 16-1 4 4-1L19 8l-3-3ZM14 7l3 3"/></symbol>
+    <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M4 5v6h6M20 19v-6h-6"/><path d="M5.5 15a7.5 7.5 0 0 0 12.3 2L20 13M4 11l2.2-4a7.5 7.5 0 0 1 12.3 2"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M4 5h16v14H4Z"/><path d="M4 14h5l1 2h4l1-2h5"/></symbol>
+  </svg>
+
+  <a class="skip-link" href="#board-grid">跳到看板</a>
+
+  <header class="topbar">
+    <div class="brand" aria-label="DuskAgentRelay">
+      <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
+        <rect x="1" y="1" width="38" height="38" rx="12" fill="#12372b" stroke="#4b806d" stroke-width="1"/>
+        <path d="M11 26c4-10 14-14 20-12" fill="none" stroke="#b8f4dc" stroke-width="2" stroke-linecap="round"/>
+        <circle cx="11" cy="26" r="3.4" fill="#f2f5ef"/>
+        <circle cx="29" cy="14" r="3.4" fill="#e6b16a"/>
+        <path d="M17 25.5h7M20 17v5" stroke="#b8f4dc" stroke-width="1.8" stroke-linecap="round"/>
+      </svg>
+      <div class="brand-copy"><span class="brand-name">DuskAgentRelay</span><span class="brand-sub">本地接力台</span></div>
+    </div>
+
+    <nav id="board-tabs" class="board-tabs" aria-label="项目看板"></nav>
+    <button class="top-icon-button" type="button" data-action="open-board-form" aria-label="新建看板" title="新建看板">
+      <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>
+    </button>
+
+    <div class="topbar-spacer"></div>
+
+    <label class="top-search">
+      <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+      <input id="search-input" type="search" placeholder="搜索卡片与留言" autocomplete="off" spellcheck="false" aria-label="搜索卡片与留言">
+      <kbd>/</kbd>
+    </label>
+
+    <button id="pause-button" class="top-action" type="button" data-action="toggle-pause" aria-pressed="false">
+      <svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg><span id="pause-label">自动触发</span>
+    </button>
+    <button class="top-action top-action--console" type="button" data-action="open-console" data-tab="access" title="MCP 接入与自动触发设置">
+      <svg class="icon" aria-hidden="true"><use href="#i-plug"></use></svg><span>接入与触发</span>
+    </button>
+    <div id="connection-pill" class="connection-pill" data-state="connecting" title="浏览器与本地枢纽的实时连接">
+      <span class="connection-dot"></span><span id="connection-label">连接中</span>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="board-hero" aria-labelledby="board-title">
+      <div class="board-hero-copy">
+        <div class="hero-signal"><span class="signal-dot"></span><span id="hero-signal-text">仅本机 · 127.0.0.1</span></div>
+        <h1 id="board-title">本地接力台</h1>
+        <p id="board-meta" class="board-meta">正在读取本地看板…</p>
+      </div>
+      <div class="hero-actions">
+        <button id="new-card-button" class="button button--primary button--hero" type="button" data-action="open-new-card" disabled>
+          <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg><span>新建卡片</span>
+        </button>
+      </div>
+    </section>
+
+    <section id="welcome" class="welcome" hidden aria-labelledby="welcome-title"></section>
+    <section id="board-grid" class="board-grid" aria-label="任务看板" tabindex="-1"></section>
+    <p id="board-footnote" class="board-footnote"></p>
+  </main>
+
+  <div id="search-pop" class="search-pop" hidden role="dialog" aria-label="搜索结果"></div>
+  <div id="overlay-root"></div>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+
+  <noscript>DuskAgentRelay 的看板需要启用 JavaScript。启用后刷新这个页面。</noscript>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
