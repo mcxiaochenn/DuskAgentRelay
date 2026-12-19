@@ -6,8 +6,8 @@ import { isLoopbackHostname } from './config.js';
 const DISPATCHED_STATUSES = "('queued', 'running', 'success', 'failed', 'timeout')";
 
 /**
- * Trigger evaluation runs synchronously inside the caller's SQLite transaction;
- * I/O is handed to dispatchQueued only after that transaction commits.
+ * Room-level wake evaluation. It runs synchronously inside the caller's SQLite
+ * transaction; any CLI/Webhook I/O happens later in dispatchQueued, after commit.
  */
 export class TriggerEngine {
   constructor({ db, hub, clock = () => new Date(), fetchImpl = globalThis.fetch, spawnImpl } = {}) {
@@ -20,106 +20,96 @@ export class TriggerEngine {
     hub.setTriggerEngine(this);
   }
 
-  now() {
-    return this.hub.now();
-  }
+  now() { return this.hub.now(); }
 
-  _insertLog({ cardId, triggerId, reason, status, errorMsg = '' }) {
-    const result = this.db.prepare(`
-      INSERT INTO trigger_logs (card_id, trigger_id, reason, status, error_msg, fired_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(cardId, triggerId, reason, status, errorMsg, this.now());
+  _insertLog({ roomId, messageId, triggerId, reason, status, errorMsg = '' }) {
+    const result = this.db.prepare(
+      'INSERT INTO trigger_logs (room_id, message_id, trigger_id, reason, status, error_msg, fired_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run(roomId, messageId ?? null, triggerId, reason, status, errorMsg, this.now());
     return Number(result.lastInsertRowid);
   }
 
-  _systemComment(cardId, text) {
-    const result = this.db.prepare(`
-      INSERT INTO comments (card_id, author_id, content_md, mentions_json, artifacts_json, read_by_json, created_at)
-      VALUES (?, ?, ?, '[]', '[]', '{}', ?)
-    `).run(cardId, SYSTEM_ID, text, this.now());
-    const id = Number(result.lastInsertRowid);
-    this.db.prepare('INSERT INTO comments_fts (rowid, content) VALUES (?, ?)').run(id, text);
-    return id;
+  _systemMessage(roomId, text) {
+    return this.hub._insertSystemMessageInTx(roomId, text, this.now());
   }
 
-  evaluateWake({ cardId, agentId, reason }) {
-    const card = this.hub._requireCard(cardId);
+  evaluateWake({ roomId, messageId, agentId, reason = 'mentioned' }) {
     const trigger = this.hub.getTriggerRow(agentId);
     if (!trigger || trigger.mode === 'manual' || !trigger.enabled) return null;
-    if (card.column_id === 'done' || card.column_id === 'blocked') return null;
-
+    const room = this.hub._requireRoom(roomId);
     const now = this.now();
+
     if (this.hub.getAutomationPaused()) {
       const logId = this._insertLog({
-        cardId, triggerId: trigger.id, reason, status: 'paused',
+        roomId, messageId, triggerId: trigger.id, reason, status: 'paused',
         errorMsg: '全局自动触发已暂停，本次唤醒未投递',
       });
-      return { logId, status: 'paused', systemCommentId: null };
+      return { logId, status: 'paused', systemMessageId: null, messageId };
     }
 
-    const lastAttempt = this.db.prepare(`
-      SELECT fired_at FROM trigger_logs
-      WHERE card_id = ? AND trigger_id = ? AND status IN ${DISPATCHED_STATUSES}
-        AND id > ?
-      ORDER BY fired_at DESC, id DESC LIMIT 1
-    `).get(cardId, trigger.id, card.automation_reset_log_id ?? 0);
+    if (room.paused) {
+      const logId = this._insertLog({
+        roomId, messageId, triggerId: trigger.id, reason, status: 'blocked',
+        errorMsg: '群聊「#' + room.name + '」的自动接力已暂停，等待 @Human 发言或点击「复位熔断」',
+      });
+      return { logId, status: 'blocked', systemMessageId: null, messageId };
+    }
+
+    const baseline = this.hub._getRoomResetLogId(roomId);
+    const priorInMessage = this.db.prepare(
+      'SELECT 1 AS present FROM trigger_logs WHERE room_id = ? AND message_id = ? AND status IN ' + DISPATCHED_STATUSES + ' AND id > ? LIMIT 1'
+    ).get(roomId, messageId, baseline);
+    const lastAttempt = this.db.prepare(
+      'SELECT fired_at, message_id FROM trigger_logs WHERE room_id = ? AND status IN ' + DISPATCHED_STATUSES + ' AND id > ? ORDER BY id DESC LIMIT 1'
+    ).get(roomId, baseline);
     const elapsedMs = lastAttempt ? Math.max(0, Date.parse(now) - Date.parse(lastAttempt.fired_at)) : null;
     const cooldownMs = trigger.cooldown_sec * 1000;
-    const coolingDown = elapsedMs != null && elapsedMs < cooldownMs;
-    const hopExceeded = card.hop_count >= trigger.max_hops;
+    const coolingDown = lastAttempt != null && lastAttempt.message_id !== messageId && elapsedMs < cooldownMs;
+    const hopExceeded = !priorInMessage && room.hop_count >= room.max_hops;
 
     if (coolingDown || hopExceeded) {
       const notes = [];
-      if (hopExceeded) notes.push(`连续跳转已达上限（${card.hop_count}/${trigger.max_hops}）`);
-      if (coolingDown) notes.push(`距离上次唤醒仅 ${Math.floor(elapsedMs / 1000)} 秒，仍在 ${trigger.cooldown_sec} 秒冷却期`);
-      const summary = `自动接力已拦截：${notes.join('；')}。目标 Agent：${agentId}。`;
-      this.db.prepare("UPDATE cards SET column_id = 'blocked', updated_at = ? WHERE id = ?").run(now, cardId);
-      const systemCommentId = this._systemComment(cardId, `${summary}请 Human 在控制台复位这张卡片。`);
-      const logId = this._insertLog({
-        cardId, triggerId: trigger.id, reason, status: 'blocked', errorMsg: summary,
-      });
-      return { logId, status: 'blocked', systemCommentId };
+      if (hopExceeded) notes.push('连续 Agent 自动互推达到上限（' + room.hop_count + '/' + room.max_hops + '）');
+      if (coolingDown) notes.push('距上次本房间唤醒仅 ' + Math.floor(elapsedMs / 1000) + ' 秒，仍在 ' + trigger.cooldown_sec + ' 秒冷却期');
+      const summary = '自动接力已熔断：' + notes.join('；') + '。已暂停本房间的自动唤醒，等待 @Human 发言或点击「复位熔断」恢复。';
+      this.db.prepare('UPDATE rooms SET paused = 1, updated_at = ? WHERE id = ?').run(now, roomId);
+      const systemMessageId = this._systemMessage(roomId, summary);
+      const logId = this._insertLog({ roomId, messageId, triggerId: trigger.id, reason, status: 'blocked', errorMsg: summary });
+      return { logId, status: 'blocked', systemMessageId, messageId };
     }
 
-    this.db.prepare('UPDATE cards SET hop_count = hop_count + 1, updated_at = ? WHERE id = ?').run(now, cardId);
-    const logId = this._insertLog({ cardId, triggerId: trigger.id, reason, status: 'queued' });
-    return { logId, status: 'queued', systemCommentId: null };
+    if (!priorInMessage) this.db.prepare('UPDATE rooms SET hop_count = hop_count + 1, updated_at = ? WHERE id = ?').run(now, roomId);
+    else this.db.prepare('UPDATE rooms SET updated_at = ? WHERE id = ?').run(now, roomId);
+    const logId = this._insertLog({ roomId, messageId, triggerId: trigger.id, reason, status: 'queued' });
+    return { logId, status: 'queued', systemMessageId: null, messageId };
   }
 
   dispatchQueued(logId) {
     let promise = Promise.resolve().then(() => this._dispatch(logId)).catch((error) => {
-      try { this._finish(logId, { status: 'failed', stdoutTail: '', stderrTail: '', error: `触发器内部错误：${error?.message || String(error)}` }); } catch { /* database already closed during shutdown */ }
+      try { this._finish(logId, { status: 'failed', stdoutTail: '', stderrTail: '', error: '触发器内部错误：' + (error?.message || String(error)) }); } catch { /* database already closed */ }
     });
     promise = promise.finally(() => this.pending.delete(promise));
     this.pending.add(promise);
   }
 
   async waitForIdle() {
-    while (this.pending.size > 0) {
-      await Promise.allSettled([...this.pending]);
-    }
+    while (this.pending.size > 0) await Promise.allSettled([...this.pending]);
   }
 
   _finish(logId, outcome) {
-    const row = this.hub.getLogRow(logId);
-    if (!row) return;
     try {
-      this.db.prepare(`
-      UPDATE trigger_logs SET status = ?, stdout_tail = ?, stderr_tail = ?, error_msg = ?, duration_ms = ? WHERE id = ?
-    `).run(
-      outcome.status,
-      truncate(outcome.stdoutTail ?? '', 8192),
-      truncate(outcome.stderrTail ?? '', 8192),
-      truncate(outcome.error ?? '', 2000),
-      outcome.durationMs ?? 0,
-      logId,
-    );
-      this.hub.emit('event', { type: 'trigger.log', logId, cardId: row.card_id, boardId: this._boardIdForCard(row.card_id), status: outcome.status });
-    } catch { /* shutdown race: the child cannot write to a closed local DB */ }
-  }
-
-  _boardIdForCard(cardId) {
-    return this.db.prepare('SELECT board_id FROM cards WHERE id = ?').get(cardId)?.board_id;
+      const row = this.hub.getLogRow(logId);
+      if (!row) return;
+      this.db.prepare('UPDATE trigger_logs SET status = ?, stdout_tail = ?, stderr_tail = ?, error_msg = ?, duration_ms = ? WHERE id = ?').run(
+        outcome.status,
+        truncate(outcome.stdoutTail ?? '', 8192),
+        truncate(outcome.stderrTail ?? '', 8192),
+        truncate(outcome.error ?? '', 2000),
+        outcome.durationMs ?? 0,
+        logId,
+      );
+      this.hub.emit('event', { type: 'trigger.log', logId, roomId: row.room_id, messageId: row.message_id, status: outcome.status });
+    } catch { /* DB already closed during shutdown */ }
   }
 
   async _dispatch(logId) {
@@ -127,25 +117,33 @@ export class TriggerEngine {
     if (!log || log.status !== 'queued') return;
     const started = Date.now();
     this.db.prepare("UPDATE trigger_logs SET status = 'running' WHERE id = ?").run(logId);
-    this.hub.emit('event', { type: 'trigger.log', logId, cardId: log.card_id, boardId: this._boardIdForCard(log.card_id), status: 'running' });
+    this.hub.emit('event', { type: 'trigger.log', logId, roomId: log.room_id, messageId: log.message_id, status: 'running' });
 
     const trigger = this.db.prepare('SELECT * FROM triggers WHERE id = ?').get(log.trigger_id);
-    if (!trigger) {
-      this._finish(logId, { status: 'failed', error: '触发器已被删除', durationMs: Date.now() - started });
+    const room = log ? this.hub._roomRow(log.room_id) : null;
+    const message = log.message_id ? this.db.prepare('SELECT * FROM messages WHERE id = ?').get(log.message_id) : null;
+    if (!trigger || !room || !message) {
+      this._finish(logId, { status: 'failed', stdoutTail: '', stderrTail: '', error: '触发所需的房间或消息已不存在', durationMs: Date.now() - started });
       return;
     }
     const config = parseJson(trigger.config_json, {});
-    const card = this.db.prepare('SELECT * FROM cards WHERE id = ?').get(log.card_id);
-    const board = this.db.prepare('SELECT * FROM boards WHERE id = ?').get(card.board_id);
-    const prompt = buildWakePrompt({ cardId: card.id, title: card.title, agentId: log.agent_id, reason: log.reason });
+    const author = this.db.prepare('SELECT id, name FROM agents WHERE id = ?').get(message.author_id);
+    const prompt = buildWakePrompt({
+      roomId: room.id, roomName: room.name, messageId: message.id,
+      agentId: log.agent_id, authorName: author?.name || message.author_id, reason: log.reason,
+    });
     const payload = {
       agentId: log.agent_id,
-      cardId: card.id,
-      boardId: board.id,
-      boardName: board.name,
-      workspacePath: board.workspace_path,
-      cardTitle: card.title,
-      columnId: card.column_id,
+      roomId: room.id,
+      roomName: room.name,
+      roomTopic: room.topic,
+      messageId: message.id,
+      messageAuthorId: message.author_id,
+      messageAuthorName: author?.name || message.author_id,
+      authorId: message.author_id,
+      authorName: author?.name || message.author_id,
+      workspacePath: this.hub.rootDir,
+      contentPreview: truncate(message.content_md, 300),
       prompt,
       reason: log.reason,
       timestamp: this.now(),
@@ -163,10 +161,10 @@ export class TriggerEngine {
           ? await sendWebhookTrigger(config, payload, { fetchImpl: this.fetchImpl })
           : { status: 'failed', stdoutTail: '', stderrTail: '', error: 'Webhook 地址不是回环地址，已拒绝发送' };
       } else {
-        outcome = { status: 'failed', stdoutTail: '', stderrTail: '', error: `不支持的触发模式：${log.mode}` };
+        outcome = { status: 'failed', stdoutTail: '', stderrTail: '', error: '不支持的触发模式：' + log.mode };
       }
     } catch (error) {
-      outcome = { status: 'failed', stdoutTail: '', stderrTail: '', error: `执行失败：${error?.message || String(error)}` };
+      outcome = { status: 'failed', stdoutTail: '', stderrTail: '', error: '执行失败：' + (error?.message || String(error)) };
     }
     this._finish(logId, { ...outcome, durationMs: Date.now() - started });
   }

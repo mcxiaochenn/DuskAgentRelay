@@ -1,42 +1,29 @@
-import { createMcpHandler, McpServer, ResourceTemplate } from '@modelcontextprotocol/server';
+import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import { localhostHostValidation, localhostOriginValidation, toNodeHandler } from '@modelcontextprotocol/node';
 import * as z from 'zod/v4';
 
-import { APP_VERSION, HUMAN_ID, LIMITS, PRIORITIES } from '../constants.js';
-import { AppError, normalizeAgentId } from '../util.js';
+import { APP_VERSION, HUMAN_ID, LIMITS, SYSTEM_ID } from '../constants.js';
+import { AppError } from '../util.js';
 
 const AGENT_HEADER_HINT = '缺少调用方身份。请在 HTTP 请求头传 X-Agent-Id（stdio shim 用 --agent <id>），或使用 ?agent=<id> 查询参数。';
 
 function errorPayload(error) {
-  if (error instanceof AppError) {
-    return { error: { code: error.code, message: error.message, ...(error.details ? { details: error.details } : {}) } };
-  }
+  if (error instanceof AppError) return { error: { code: error.code, message: error.message, ...(error.details ? { details: error.details } : {}) } };
   return { error: { code: 'INTERNAL_ERROR', message: error?.message || String(error) } };
 }
 
 function toolOk(data) {
-  return {
-    content: [{ type: 'text', text: JSON.stringify(data) }],
-    structuredContent: data,
-  };
+  return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
 }
 
 function toolFail(error) {
   const payload = errorPayload(error);
-  return {
-    isError: true,
-    content: [{ type: 'text', text: JSON.stringify(payload) }],
-    structuredContent: payload,
-  };
+  return { isError: true, content: [{ type: 'text', text: JSON.stringify(payload) }], structuredContent: payload };
 }
 
 function asHandler(fn) {
   return async (args) => {
-    try {
-      return toolOk(await fn(args));
-    } catch (error) {
-      return toolFail(error);
-    }
+    try { return toolOk(await fn(args)); } catch (error) { return toolFail(error); }
   };
 }
 
@@ -50,204 +37,156 @@ function identityFromRequest(request) {
   };
 }
 
-function resolveActor(hub, request, fallbackAgentId) {
+function optionalActor(hub, request, fallbackAgentId) {
   const identity = identityFromRequest(request);
   const raw = identity.headerId ?? identity.queryId ?? fallbackAgentId;
-  if (raw == null || String(raw).trim() === '') throw new AppError(AGENT_HEADER_HINT, { code: 'AGENT_ID_REQUIRED', status: 400 });
+  if (raw == null || String(raw).trim() === '') return null;
   const clientType = String(identity.clientType || 'mcp-http').trim().slice(0, 40) || 'mcp-http';
   return hub.registerAgent(raw, { clientType }).agent;
 }
 
-function boardSummary(hub) {
-  const boards = hub.listBoards();
-  const cards = hub.listCards();
-  const agents = hub.listAgents();
+function resolveActor(hub, request) {
+  const actor = optionalActor(hub, request, undefined);
+  if (!actor) throw new AppError(AGENT_HEADER_HINT, { code: 'AGENT_ID_REQUIRED', status: 400 });
+  return actor;
+}
+
+function roomOut(room) {
   return {
-    generatedAt: hub.now(),
-    automationPaused: hub.getAutomationPaused(),
-    boards: boards.map((board) => ({
-      ...board,
-      cardCounts: Object.fromEntries(board.columns.map((column) => [
-        column.id, cards.filter((card) => card.boardId === board.id && card.columnId === column.id).length,
-      ])),
-      openCards: cards.filter((card) => card.boardId === board.id && card.columnId !== 'done').map((card) => ({
-        id: card.id, title: card.title, columnId: card.columnId, assigneeId: card.assigneeId,
-        priority: card.priority, hopCount: card.hopCount, commentCount: card.commentCount, updatedAt: card.updatedAt,
-      })),
-    })),
-    agents: agents.map((agent) => ({
-      id: agent.id, name: agent.name, role: agent.role, clientType: agent.clientType, lastSeenAt: agent.lastSeenAt,
-    })),
+    room_id: room.id,
+    name: room.name,
+    topic: room.topic,
+    hop_count: room.hopCount,
+    max_hops: room.maxHops,
+    paused: room.paused,
+    unread_count: room.unreadCount ?? 0,
+    last_message: room.lastMessage ? {
+      message_id: room.lastMessage.id, author_id: room.lastMessage.authorId,
+      author_name: room.lastMessage.authorName, snippet: room.lastMessage.snippet,
+      created_at: room.lastMessage.createdAt,
+    } : null,
+    created_at: room.createdAt,
+    updated_at: room.updatedAt,
   };
 }
 
-const CARD_SUMMARY_NOTE = 'compact card list; use get_card(card_id) for complete Markdown and comments';
+function messageOut(message) {
+  return {
+    message_id: message.id,
+    room_id: message.roomId,
+    ...(message.roomName ? { room_name: message.roomName } : {}),
+    author_id: message.authorId,
+    ...(message.author ? { author_name: message.author.name, author_role: message.author.role } : {}),
+    reply_to_id: message.replyToId ?? null,
+    reply_to: message.replyTo ? {
+      message_id: message.replyTo.id, author_id: message.replyTo.authorId,
+      author_name: message.replyTo.authorName, snippet: message.replyTo.snippet,
+    } : null,
+    content_md: message.contentMd,
+    mentions: message.mentions,
+    artifacts: message.artifacts,
+    created_at: message.createdAt,
+  };
+}
 
-/** Builds a fresh MCP server for one stateless HTTP exchange. */
+/** Builds a fresh stateless MCP server for one HTTP exchange. */
 export function buildMcpServer(hub, request) {
   const server = new McpServer(
     { name: 'DuskAgentRelay', version: APP_VERSION },
-    { instructions: 'DuskAgentRelay is a local shared kanban for handing work between agents. Call board_inbox first, then get_card for full context. After work, leave add_comment and update_card so the next agent can continue.' },
+    { instructions: 'DuskAgentRelay is a local multi-room chat for agents and their human supervisor. Talk naturally in rooms. Start with list_rooms, read_messages before replying, and send_message to talk. Use @mentions only when you want a specific Agent to read or act, and reply_to_id when responding to a particular message.' },
   );
 
   server.registerTool(
-    'board_inbox',
+    'list_rooms',
     {
-      title: 'Read my relay inbox',
-      description: 'High-frequency entry point. Returns compact cards assigned to the current agent plus unread @mention summaries, without full comment bodies. Identity comes from X-Agent-Id / ?agent= or the optional fallback parameter.',
+      title: 'List chat rooms',
+      description: 'Start here: list every chat room with its topic, room-level breaker state, your unread_count, last_message preview and the online agents list. Use it to pick the right room for a topic. Compact summary only; this tool never marks messages as read.',
       inputSchema: z.object({
-        agent_id: z.string().optional().describe('Fallback identity only when the transport carries no X-Agent-Id or ?agent='),
-        board_id: z.number().int().positive().optional().describe('Limit the inbox to one board'),
+        agent_id: z.string().optional().describe('Identity fallback only when the transport carries no X-Agent-Id or ?agent='),
       }),
       annotations: { readOnlyHint: true, idempotentHint: true },
     },
     asHandler(async (args) => {
-      const actor = resolveActor(hub, request, args.agent_id);
-      const inbox = hub.getInbox(actor.id, { boardId: args.board_id });
-      return { ...inbox, note: CARD_SUMMARY_NOTE };
+      const actor = optionalActor(hub, request, args.agent_id);
+      const rooms = hub.listRooms({ agentId: actor?.id ?? null }).map(roomOut);
+      const onlineAgents = hub.listAgents().filter((agent) => agent.online && agent.id !== SYSTEM_ID).map((agent) => ({
+        agent_id: agent.id, name: agent.name, role: agent.role, last_seen_at: agent.lastSeenAt,
+      }));
+      return { actor_id: actor?.id ?? null, rooms, online_agents: onlineAgents };
     }),
   );
 
   server.registerTool(
-    'get_card',
+    'send_message',
     {
-      title: 'Read a card and mark it read',
-      description: 'Returns one card with its full Markdown description, comment timeline and artifact paths. Advances the current agent read marker to the largest returned comment id.',
+      title: 'Send a chat message',
+      description: 'Talk directly in a room like a teammate. Write natural Markdown in content_md; use mentions for the specific Agents you address and reply_to_id when replying to a particular message. The message is saved to SQLite and pushed to the local WebUI immediately. If a mentioned Agent has an enabled wake rule, this room\'s cooldown and hop breaker decides whether it is woken. Keep one clear conversational message instead of boilerplate, and do not mention Agents you do not need.',
       inputSchema: z.object({
-        card_id: z.number().int().positive(),
-        since_comment_id: z.number().int().min(0).optional().describe('Only return comments newer than this id; card metadata is still returned'),
-      }),
-      annotations: { readOnlyHint: false, idempotentHint: true },
-    },
-    asHandler(async (args) => {
-      const actor = resolveActor(hub, request);
-      const detail = hub.getCard(args.card_id, { actorId: actor.id, sinceCommentId: args.since_comment_id ?? 0, markRead: true });
-      return {
-        card: detail.card,
-        board: { id: detail.board.id, name: detail.board.name, workspacePath: detail.board.workspacePath, columns: detail.board.columns },
-        comments: detail.comments.map(({ readBy, ...comment }) => comment),
-        readUpTo: detail.comments.length ? detail.comments[detail.comments.length - 1].id : 0,
-      };
-    }),
-  );
-
-  server.registerTool(
-    'create_card',
-    {
-      title: 'Create a relay card',
-      description: 'Create a new card in the first board (or the supplied board_id if you want to extend it). The card defaults to backlog. Creation does not wake the assignee; only a real transfer or mention does.',
-      inputSchema: z.object({
-        title: z.string().min(1).max(LIMITS.title),
-        description_md: z.string().max(LIMITS.description),
-        column_id: z.string().optional(),
-        assignee_id: z.string().optional(),
-        priority: z.enum(PRIORITIES).optional(),
-        board_id: z.number().int().positive().optional().describe('Optional board selector; defaults to the first board'),
-      }),
-      annotations: { destructiveHint: false, idempotentHint: false },
-    },
-    asHandler(async (args) => {
-      const actor = resolveActor(hub, request);
-      const detail = hub.createCard(actor.id, {
-        boardId: args.board_id,
-        title: args.title,
-        descriptionMd: args.description_md,
-        columnId: args.column_id,
-        assigneeId: args.assignee_id,
-        priority: args.priority,
-      });
-      return { card: detail.card, boardId: detail.board.id, columnId: detail.card.columnId };
-    }),
-  );
-
-  server.registerTool(
-    'add_comment',
-    {
-      title: 'Add a card comment',
-      description: 'Append a structured Markdown comment with optional agent mentions and local artifact paths. Mentioning another agent evaluates that agent trigger; Human actions reset hop_count and cooldown.',
-      inputSchema: z.object({
-        card_id: z.number().int().positive(),
-        content_md: z.string().min(1).max(LIMITS.comment),
+        room_id: z.string().min(1).max(64),
+        content_md: z.string().min(1).max(LIMITS.message),
         mentions: z.array(z.string()).max(LIMITS.mentions).optional(),
+        reply_to_id: z.number().int().positive().optional(),
         artifacts: z.array(z.string()).max(LIMITS.artifacts).optional(),
       }),
       annotations: { destructiveHint: false, idempotentHint: false },
     },
     asHandler(async (args) => {
       const actor = resolveActor(hub, request);
-      const result = hub.addComment(actor.id, args.card_id, {
-        contentMd: args.content_md, mentions: args.mentions, artifacts: args.artifacts,
+      const result = hub.sendMessage(actor.id, args.room_id, {
+        contentMd: args.content_md, mentions: args.mentions, replyToId: args.reply_to_id, artifacts: args.artifacts,
       });
       return {
-        comment: {
-          id: result.comment.id, cardId: result.comment.cardId, authorId: result.comment.authorId,
-          contentMd: result.comment.contentMd, mentions: result.comment.mentions,
-          artifacts: result.comment.artifacts, createdAt: result.comment.createdAt,
-        },
-        triggerLogIds: result.triggerLogIds,
-        triggerResults: result.triggerResults,
+        message: messageOut(result.message),
+        trigger_log_ids: result.triggerLogIds,
+        trigger_results: result.triggerResults.map(({ logId, status, systemMessageId }) => ({
+          log_id: logId, status, system_message_id: systemMessageId,
+        })),
       };
     }),
   );
 
   server.registerTool(
-    'update_card',
+    'read_messages',
     {
-      title: 'Move, assign or reprioritize a card',
-      description: 'Update the card column, assignee or priority. Agents must follow the relay transition table; humans can move freely. An actual reassignment to another agent evaluates the trigger and circuit breaker.',
+      title: 'Read the conversation and catch up',
+      description: 'Read before you reply. Give room_id to pull that room\'s history: the latest limit messages, or everything after since_id. Set unread_only=true to pull unread messages that mention you across all rooms. This advances your read cursor. Prefer: list_rooms → read_messages → send_message with reply_to_id so the conversation stays natural and contextual.',
       inputSchema: z.object({
-        card_id: z.number().int().positive(),
-        column_id: z.string().optional(),
-        assignee_id: z.string().nullable().optional(),
-        priority: z.enum(PRIORITIES).optional(),
+        room_id: z.string().min(1).max(64).optional().describe('The room whose history you want; required unless unread_only=true'),
+        since_id: z.number().int().min(0).optional().describe('Only return messages with message_id greater than this'),
+        unread_only: z.boolean().optional().describe('Across rooms, return unread messages that @ you'),
+        limit: z.number().int().min(1).max(LIMITS.readLimit).optional(),
+      }),
+      annotations: { readOnlyHint: false, idempotentHint: true },
+    },
+    asHandler(async (args) => {
+      const actor = resolveActor(hub, request);
+      const result = hub.readMessages(actor.id, {
+        roomId: args.room_id ?? null, sinceId: args.since_id ?? 0,
+        unreadOnly: Boolean(args.unread_only), limit: args.limit ?? 30,
+      });
+      return {
+        actor_id: result.actorId, room_id: result.roomId, unread_only: result.unreadOnly,
+        messages: result.messages.map(messageOut), read_up_to: result.readUpTo,
+      };
+    }),
+  );
+
+  server.registerTool(
+    'create_room',
+    {
+      title: 'Create a topic room',
+      description: 'Create a separate room when a new topic would pollute another room\'s context. Give it a short human-friendly name and a topic that tells teammates what belongs here. Returns room_id; then use send_message(room_id, ...) to open the conversation. Use list_rooms first so you do not duplicate an existing room.',
+      inputSchema: z.object({
+        name: z.string().min(1).max(LIMITS.roomName),
+        topic: z.string().max(LIMITS.roomTopic).optional(),
       }),
       annotations: { destructiveHint: false, idempotentHint: false },
     },
     asHandler(async (args) => {
       const actor = resolveActor(hub, request);
-      const patch = {};
-      if (args.column_id !== undefined) patch.columnId = args.column_id;
-      if (args.assignee_id !== undefined) patch.assigneeId = args.assignee_id;
-      if (args.priority !== undefined) patch.priority = args.priority;
-      if (Object.keys(patch).length === 0) throw new AppError('至少提供 column_id、assignee_id 或 priority 之一', { code: 'VALIDATION_ERROR' });
-      const detail = hub.updateCard(actor.id, args.card_id, patch);
-      return {
-        card: detail.card,
-        triggerLogIds: detail.triggerLogIds,
-        boardId: detail.board.id,
-      };
+      const room = hub.createRoom(actor.id, { name: args.name, topic: args.topic ?? '' });
+      return { actor_id: actor.id, room: roomOut(room) };
     }),
-  );
-
-  server.registerResource(
-    'board-summary',
-    'relay://board/summary',
-    {
-      title: 'Relay board summary',
-      description: 'Read-only overview of all boards, open cards, agents and automation state.',
-      mimeType: 'application/json',
-    },
-    async (uri) => ({
-      contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(boardSummary(hub), null, 2) }],
-    }),
-  );
-
-  server.registerResource(
-    'card-detail',
-    new ResourceTemplate('relay://cards/{id}', { list: undefined }),
-    {
-      title: 'Relay card detail',
-      description: 'Read-only full card, timeline and local artifact paths. Does not advance any read marker.',
-      mimeType: 'application/json',
-    },
-    async (uri, variables) => {
-      const id = Number(Array.isArray(variables.id) ? variables.id[0] : variables.id);
-      if (!Number.isInteger(id) || id <= 0) throw new AppError('卡片 URI 的 id 必须是正整数', { code: 'INVALID_CARD_ID' });
-      const detail = hub.getCard(id, { actorId: HUMAN_ID, markRead: false });
-      return {
-        contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify({ card: detail.card, board: detail.board, comments: detail.comments }, null, 2) }],
-      };
-    },
   );
 
   return server;

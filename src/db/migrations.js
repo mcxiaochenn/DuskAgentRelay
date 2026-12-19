@@ -86,4 +86,74 @@ export const MIGRATIONS = [
       CREATE INDEX idx_trigger_logs_trigger ON trigger_logs(trigger_id, fired_at);
     `,
   },
+  {
+    version: 2,
+    name: 'rooms and messages replace kanban boards and cards',
+    sql: `
+      DROP TABLE IF EXISTS comments_fts;
+      DROP TABLE IF EXISTS comments;
+      DROP TABLE IF EXISTS trigger_logs;
+      DROP TABLE IF EXISTS triggers;
+      DROP TABLE IF EXISTS cards;
+      DROP TABLE IF EXISTS boards;
+
+      CREATE TABLE rooms (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        topic TEXT NOT NULL DEFAULT '',
+        hop_count INTEGER NOT NULL DEFAULT 0 CHECK (hop_count >= 0),
+        max_hops INTEGER NOT NULL DEFAULT 5 CHECK (max_hops >= 1),
+        paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        author_id TEXT NOT NULL REFERENCES agents(id),
+        reply_to_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+        content_md TEXT NOT NULL,
+        mentions_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(mentions_json)),
+        artifacts_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(artifacts_json)),
+        read_by_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(read_by_json)),
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE triggers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        agent_id TEXT NOT NULL UNIQUE REFERENCES agents(id) ON DELETE CASCADE,
+        mode TEXT NOT NULL DEFAULT 'manual' CHECK (mode IN ('manual', 'cli', 'webhook')),
+        config_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(config_json)),
+        enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+        cooldown_sec INTEGER NOT NULL DEFAULT 30 CHECK (cooldown_sec >= 0)
+      );
+
+      CREATE TABLE trigger_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+        trigger_id INTEGER NOT NULL REFERENCES triggers(id) ON DELETE CASCADE,
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL,
+        stdout_tail TEXT NOT NULL DEFAULT '',
+        stderr_tail TEXT NOT NULL DEFAULT '',
+        error_msg TEXT NOT NULL DEFAULT '',
+        fired_at TEXT NOT NULL,
+        duration_ms INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE VIRTUAL TABLE messages_fts USING fts5(
+        content,
+        tokenize = 'trigram'
+      );
+
+      CREATE INDEX idx_messages_room_id ON messages(room_id, id);
+      CREATE INDEX idx_messages_reply_to ON messages(reply_to_id);
+      CREATE INDEX idx_messages_author ON messages(author_id);
+      CREATE INDEX idx_trigger_logs_room ON trigger_logs(room_id, fired_at);
+      CREATE INDEX idx_trigger_logs_message ON trigger_logs(message_id);
+      CREATE INDEX idx_trigger_logs_trigger ON trigger_logs(trigger_id, fired_at);
+    `,
+  },
 ];

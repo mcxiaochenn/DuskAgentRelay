@@ -9,19 +9,18 @@ import { tailText } from '../util.js';
 
 function renderArg(template, payload) {
   const placeholders = {
-    card_id: payload.cardId, board_id: payload.boardId, agent_id: payload.agentId,
-    prompt: payload.prompt, title: payload.cardTitle, reason: payload.reason,
+    room_id: payload.roomId, message_id: payload.messageId, agent_id: payload.agentId,
+    prompt: payload.prompt, room_name: payload.roomName, reason: payload.reason, author_id: payload.authorId,
   };
-  return template.replace(/\{(card_id|board_id|agent_id|prompt|title|reason)\}/g, (_, key) => String(placeholders[key] ?? ''));
+  return template.replace(/\{(room_id|message_id|agent_id|prompt|room_name|reason|author_id)\}/g, (_, key) => String(placeholders[key] ?? ''));
 }
 
-export function buildWakePrompt({ cardId, title, agentId, reason }) {
-  const why = reason === 'mentioned' ? '有人在这张卡片里 @ 了你' : '这张卡片刚刚转派给你';
+export function buildWakePrompt({ roomId, roomName, messageId, agentId, authorName, reason }) {
+  const why = reason === 'mentioned' ? '有人在群里 @ 了你' : '群里有一条需要你查看的新消息';
   return [
-    `DuskAgentRelay 任务接力：#${cardId} 《${title}》`,
-    `${why}（目标 Agent：${agentId}）。`,
-    `请调用 MCP 工具 board_inbox 查看收件箱，再用 get_card(card_id=${cardId}) 阅读完整上下文。`,
-    '完成后用 add_comment 记录结论和文件路径，并用 update_card 把卡片交给下一棒。',
+    `DuskAgentRelay 群聊 #${roomName}（room_id: ${roomId}）里，${authorName || '一位成员'} 的消息 #${messageId} ${why}（目标 Agent：${agentId}）。`,
+    `请调用 read_messages(room_id="${roomId}", limit=30) 读上下文，再用 send_message(room_id="${roomId}", reply_to_id=${messageId}, content_md="…") 直接在群里回复。`,
+    '需要下一棒时就在消息里 @ 对方；不需要接力时不用 @ 任何人。',
   ].join('\n');
 }
 
@@ -118,7 +117,7 @@ export function signWebhook(secret, timestamp, body) {
 }
 
 export async function sendWebhookTrigger(config, payload, { fetchImpl = globalThis.fetch } = {}) {
-  const event = payload.reason === 'mentioned' ? 'card.mentioned' : 'card.assigned';
+  const event = 'message.mentioned';
   const body = JSON.stringify({ event, ...payload });
   const timestamp = Math.floor(Date.now() / 1000).toString();
   const signature = signWebhook(config.secret, timestamp, body);
@@ -128,7 +127,7 @@ export async function sendWebhookTrigger(config, payload, { fetchImpl = globalTh
       redirect: 'error',
       headers: {
         'content-type': 'application/json',
-        'user-agent': 'DuskAgentRelay/0.1 webhook',
+        'user-agent': 'DuskAgentRelay/0.2 webhook',
         'x-dusk-event': event,
         'x-dusk-timestamp': timestamp,
         'x-dusk-signature': `sha256=${signature}`,

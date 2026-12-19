@@ -122,15 +122,3 @@ export function validateArtifacts(value) {
     return path;
   });
 }
-
-export function parseCardId(raw) {
-  const value = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw;
-  if (!Number.isInteger(value) || value <= 0) {
-    throw new AppError('card_id 必须是正整数', { code: 'INVALID_CARD_ID' });
-  }
-  return value;
-}
-
-export function pickDefined(object) {
-  return Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined));
-}

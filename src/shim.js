@@ -95,6 +95,7 @@ export function createShim({ argv, stdin = process.stdin, stdout = process.stdou
         accept: 'application/json, text/event-stream',
         'x-agent-id': agent,
         'x-agent-client': 'mcp-stdio',
+        connection: 'close',
       };
       if (protocolVersion) headers['mcp-protocol-version'] = protocolVersion;
       const response = await fetchImpl(url, { method: 'POST', headers, body: rawLine, signal: AbortSignal.timeout(60_000) });

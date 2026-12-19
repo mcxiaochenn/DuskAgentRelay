@@ -28,8 +28,9 @@ const server = http.createServer(async (req, res) => {
   const verification = verify(req.headers['x-dusk-timestamp'], raw, req.headers['x-dusk-signature']);
   console.log('\n[' + new Date().toLocaleTimeString() + '] ' + verification);
   if (event) {
-    console.log('  event:', event.event, '| card #' + event.cardId, event.cardTitle, '| agent:', event.agentId);
-    console.log('  prompt:', String(event.prompt || '').replace(/\s+/g, ' ').slice(0, 190));
+    console.log('  event:', event.event, '| room #' + event.roomName + ' (' + event.roomId + ') message #' + event.messageId, '| agent:', event.agentId, '| author:', event.messageAuthorName);
+    console.log('  content:', String(event.contentPreview || '').replace(/\s+/g, ' ').slice(0, 190));
+    console.log('  prompt:', String(event.prompt || '').replace(/\s+/g, ' ').slice(0, 240));
   } else {
     console.log('  body: ' + raw.slice(0, 200));
   }

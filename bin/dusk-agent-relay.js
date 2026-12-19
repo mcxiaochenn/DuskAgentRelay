@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 
 import { DEFAULT_PORT } from '../src/constants.js';
 import { defaultDataDir, startRelay, PROJECT_ROOT } from '../src/server.js';
 
 const HELP = [
-  'DuskAgentRelay 0.1.0 — 本地多 Agent 接棒看板',
+  'DuskAgentRelay 0.2.0 — 本地多 Agent 群聊',
   '',
   'Usage: node bin/dusk-agent-relay.js [options]',
   '',
-  '  --demo             空数据库时载入演示看板和示例 Agent',
+  '  --demo             空数据库时载入演示群聊（#大厅 / #代码审查 / #架构讨论）与示例 Agent',
   '  --open             启动后打开默认浏览器',
   '  --port <number>    监听端口，默认 17420（只绑定 127.0.0.1）',
   '  --data-dir <path>  数据目录，默认 %LOCALAPPDATA%\\DuskAgentRelay',
@@ -63,6 +65,11 @@ if (options.help) {
   process.exit(0);
 }
 
+if (!fs.existsSync(path.join(PROJECT_ROOT, 'dist', 'index.html'))) {
+  process.stderr.write('前端还没有构建。请先在项目根运行 pnpm build（或者直接使用 pnpm demo）。\n');
+  process.exit(1);
+}
+
 let relay;
 try {
   relay = await startRelay({ port: options.port, dataDir: options.dataDir, rootDir: PROJECT_ROOT, demo: options.demo });
@@ -84,7 +91,7 @@ let stopping = false;
 async function stop() {
   if (stopping) return;
   stopping = true;
-  process.stdout.write('\n正在收起看板…\n');
+  process.stdout.write('\n正在收起群聊…\n');
   try { await relay.close(); } catch { /* best effort */ }
   process.exit(0);
 }

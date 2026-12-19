@@ -1,5 +1,5 @@
 export const APP_NAME = 'DuskAgentRelay';
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '0.2.0';
 export const PACKAGE_NAME = 'dusk-agent-relay';
 
 export const HUMAN_ID = 'human';
@@ -9,33 +9,11 @@ export const RESERVED_AGENT_IDS = new Set([HUMAN_ID, SYSTEM_ID]);
 export const DEFAULT_PORT = 17420;
 export const DEFAULT_HOST = '127.0.0.1';
 
-export const COLUMN_IDS = ['backlog', 'in_progress', 'handoff', 'blocked', 'done'];
-
-/** @type {{id: string, label: string, hint: string}[]} */
-export const STANDARD_COLUMNS = [
-  { id: 'backlog', label: '待处理', hint: '等人领取' },
-  { id: 'in_progress', label: '进行中', hint: '正在推进' },
-  { id: 'handoff', label: '待交接', hint: '等下一棒' },
-  { id: 'blocked', label: '待人工', hint: '需要介入' },
-  { id: 'done', label: '已完成', hint: '已经收尾' },
-];
-
-export const PRIORITIES = ['low', 'normal', 'high', 'urgent'];
-export const PRIORITY_LABELS = {
-  low: '低',
-  normal: '普通',
-  high: '高',
-  urgent: '紧急',
-};
-
-/** MCP agents may move cards only along these edges. Humans are unrestricted. */
-export const AGENT_TRANSITIONS = {
-  backlog: ['in_progress', 'blocked'],
-  in_progress: ['handoff', 'blocked'],
-  handoff: ['in_progress', 'done', 'blocked'],
-  blocked: [],
-  done: [],
-};
+export const GENERAL_ROOM_ID = 'general';
+export const DEFAULT_MAX_HOPS = 5;
+export const DEFAULT_COOLDOWN_SEC = 30;
+/** An MCP identity counts as online when it called the hub within this window. */
+export const ONLINE_WINDOW_MS = 5 * 60 * 1000;
 
 export const AGENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 
@@ -53,13 +31,15 @@ export const AGENT_COLORS = [
 export const TRIGGER_MODES = ['manual', 'cli', 'webhook'];
 
 export const LIMITS = {
-  jsonBodyBytes: 64 * 1024,
-  title: 200,
-  description: 50_000,
-  comment: 20_000,
+  jsonBodyBytes: 128 * 1024,
+  roomName: 48,
+  roomTopic: 240,
+  message: 20_000,
   artifact: 500,
   artifacts: 20,
   mentions: 20,
   outputTail: 8_192,
   search: 100,
+  readLimit: 100,
+  messagesPage: 100,
 };

@@ -1,45 +1,78 @@
-# 验收记录
+# 验收记录 — DuskAgentRelay 0.2.0 群聊版
 
-日期：2026-12-19（Asia/Shanghai）
+日期：2026-12-19（Asia/Shanghai）。本轮从未提交的 v0.2 重构工作树验证；最终测试命令在工作区真实运行，不是引用上一版记录。
 
-环境：Windows 11，Node v24.22.0，pnpm 10.29.3，Git 2.51.0。MCP Server/Node 适配器 2.6.0 / 2.1.3，MCP Client 2.6.0，happy-dom 21.0.4。仓库初始没有历史提交；数据目录与 `.data/` 均是运行时生成物，不入库。
+## 环境与最终结果
 
-## 自动门禁
+- Windows，Node v24.22.0（内置 `node:sqlite`），pnpm 10.29.3
+- React 19.3.1 / TypeScript 7.1.2 / Vite 8.4.4 / highlight.js 11.13.0
+- Vitest 5.1.2 / happy-dom 21.0.4 / @testing-library/react 16.3.3
+- 最终命令：`pnpm check`（依次 `pnpm typecheck && pnpm build && pnpm test:ui && pnpm test:backend`）**退出码 0，全部通过**。
 
-```powershell
-pnpm test
-```
+### pnpm typecheck
 
-2026-12-19 13:24 的完整结果：**20 tests / 20 pass / 0 fail**，用时 7.88 秒。没有联网、模型调用或外部 Agent 依赖。
+`tsc -p tsconfig.json --noEmit` 无输出、无错误。检查范围是 `web/src/**/*.ts(x)`（React 组件、API 类型、Markdown 渲染器），不是语法转译检查。
 
-| 测试文件 | 项 | 实际覆盖 |
-| --- | ---: | --- |
-| `test/core.test.js` | 3 | 建卡/编辑/状态机/非法流转被拒；留言、未读 @、`get_card` 推进已读；FTS5 中文与短词回落搜索；新身份自动登记；Human 复位与系统留言 |
-| `test/triggers.test.js` | 7 | Webhook 原始请求体 HMAC 验签、成功日志、HTTP 500 失败日志；冷却/跳数到顶转 blocked + 系统留言；Human 复位立即清跳数与冷却（同一时钟瞬间）；全局暂停记 paused 且不改列不增跳、恢复不补发；CLI 文件型 stdio 成功/非零退出/超时；非回环 URL 与 `cmd.exe` 解释器拒绝 |
-| `test/mcp.test.js` | 3 | 官方 MCP Client 走 HTTP：恰好 5 个 Tools、summary 资源与卡片模板、身份、无身份报错、create/update/comment/get/done、已读未读变化；官方 Client 接真实 shim：5 Tools、Resources、身份为 `mcp-stdio`；Host/Origin 403、非 JSON 415、坏 JSON 400、MCP 恶意来源 403 |
-| `test/http.test.js` | 3 | 静态页面 CSP、静态文件边界；bootstrap/建板/建卡/流转/批示/搜索/改 Agent/触发器脱敏/全局暂停/reset 409；WebSocket 连接与事件广播、无 Origin 的 WS 被拒；整库关闭再打开数据仍在；错误结构 |
-| `test/cli.test.js` | 3 | `--help`；真实启动器 `--demo --port 0 --data-dir …` 后 `/api/health`、bootstrap 5 张示例卡、DB 落盘；真实 `bin/relay-shim.js` 文件型 stdin/stdout 收到 initialize/list/tools/call 三个 id 应答并登记 `mcp-stdio`；`scripts/agent-demo.mjs` 用两个 HTTP MCP 身份完成一次交接并停在 done |
-| `test/ui.test.js` | 1 | happy-dom 执行真实 `web/app.js`，连真实本地 HTTP + WebSocket：首屏 5 列/5 卡、未读连接灯、表单新建卡、Markdown 安全转义、Human 批示/@/文件路径、流转换列/改负责人、另一 Agent 留言实时刷新卡片、搜索跳卡、接入配置按 Agent 变化、非法 Webhook 被表单显示、切 Manual 保存、日志空态、暂停/恢复、新建空板、切回、带 blocked 的卡片复位 |
+### pnpm build
 
-## 关键行为证据
+Vite 8.4.4 生产构建成功，38 个模块被转换，产物写入 `dist/`：
 
-- **真实协议，不是只测内部函数**：`test/mcp.test.js` 使用官方 `@modelcontextprotocol/client`；HTTP 和 stdio 都经过真实的 `createMcpHandler` + `toNodeHandler`。`test/cli.test.js` 又从真实 shim 进程入口验证了同一条路径。
-- **双身份接力**：`scripts/agent-demo.mjs` 分别使用 `atlas`、`forge` 的 HTTP MCP 连接，真实调用 `create_card → get_card → add_comment → update_card`；最终核对 done、负责人 forge、Atlas 的 @forge 留言和 Forge 的收尾留言。
-- **熔断不会静默**：冷却/上限拦截生成 blocked 日志 + 系统留言 + 卡片进入 blocked；Webhook 非 2xx 记 failed 并保留响应摘要；CLI 非零退出/超时保留 stdout/stderr 尾部和错误文本；全局暂停有独立 paused 状态。
-- **人工动作的语义**：Human 换列/改负责人/留言清零跳数并重置冷却日志水位；复位只允许 blocked，会移回 backlog 并追加 Relay 系统留言。测试覆盖同一时间戳下复位后可以重新唤醒。
-- **边界**：整个服务未绑定非回环地址；Host/Origin、WebSocket Origin、CSP、请求尺寸/类型、Markdown 安全、触发器配置 shell 边界均有断言。
+| 产物 | 大小 | gzip |
+| --- | --- | --- |
+| `dist/index.html` | 0.60 kB | 0.37 kB |
+| `dist/assets/index-BkV_Rxb1.css` | 39.17 kB | 9.08 kB |
+| `dist/assets/index-usoApzsR.js` | 348.99 kB | 112.30 kB |
 
-## 本轮没有在真机上验收的部分
+`dist/` 已加入 `.gitignore`；静态资源由真实 HTTP 服务从 `dist/` 提供，测试从构建出的 `index.html` 找出带 hash 的 JS asset 并确认 200 + JavaScript MIME。
 
-1. **真实浏览器像素与手工点击未验收**。本会话的无头 Edge/Chromium 渲染进程被当前 Windows 沙箱的命名管道/Mojo 权限限制（进程日志 `FATAL platform_channel.cc:183`），Computer Use 对 Microsoft Edge 的访问授权请求超时；因此没有真实浏览器截图，也没有声称已完成像素级/跨浏览器目测。UI 已由 happy-dom 执行完整前端模块和真实 API/WS 流程验证，CSS 与布局仍需用户第一次在浏览器打开时看一眼。
-2. **`--open` 的自动拉起默认浏览器**未在真实桌面会话中验证。`--demo` 启动、端口/数据目录、页面资源与健康检查已验证。
-3. **具体第三方宿主**（Antigravity、Claude Desktop/Code、Cursor、DeepSeek Harness 的 `dsh-webhook` 规则）未逐客户端接入实测。已验证的是官方 TypeScript MCP SDK v2 的 Streamable HTTP 与 stdio 行为、生成的标准 stdio 配置和通用本机 Webhook 合约。
-4. **Windows 交互式 Ctrl+C** 的优雅退出没有自动化模拟。`test/cli.test.js` 用 `child.kill('SIGTERM')` 停止时进程在 Windows 上以信号终止（退出码为 null）；启动器里的 SIGINT/SIGTERM 收尾代码和持久化存在性已写，真实控制台按 Ctrl+C 的体验需要首次手动确认。
-5. **Tauri/MSI/EXE、独立 relay-shim.exe、托盘、自启**按本轮范围刻意未做，详见 README 的 Demo 边界。
+### pnpm test:ui — 2 个文件，8/8 通过（约 2.3 s）
 
-## 交付位置
+`test/ui/app.test.tsx`（Vitest 中启动真实 `startRelay({demo:true})`，在 happy-dom 挂载真实 React `App`，用真实 REST/WebSocket 交互）：
 
-- 项目仓库根：`C:\Users\mcxiaochen\DSH\projects\dusk-agent-relay`
-- 原始构想存档：`docs/reference/mcp-windows-agent.html`
-- 原始文件未被修改；所有实现与文档均为本次新建。
-- 默认数据目录：`%LOCALAPPDATA%\DuskAgentRelay\relay.db`（测试使用临时 `.data/` 目录并清理；运行数据不入库）。
+1. **首屏与 Human 发送** — 打开直接找到 #大厅标题和 Seed 消息，左侧有 @Atlas / @Forge 成员，general 置顶且未读清掉；输入并 Enter 后新消息出现在时间线、输入区清空、SQLite 中作者是 human。
+2. **切房、未读、搜索与熔断复位** — 切到 #代码审查 后未读红点消失且显示种子对话；切到 #架构讨论 显示 `已暂停` 和熔断事件条；点「复位熔断」后后端 `paused=false`、UI 出现系统复位消息并去掉小标；搜索「旧看板」点消息结果后跳转并闪烁高亮那条消息，搜索浮层关闭。
+3. **接入与触发面板** — 「四个 MCP Tools」文案与四个 tool 名可见，旧的 `board_inbox/get_card/add_comment/update_card` 与 `Resources` 字样不在；复制 stdio 配置包含 `mcpServers`、shim 路径和 `--agent`；自动触发页可选 Atlas/Forge 且没有任何 `maxHops` 输入；Esc 关闭；顶栏全局暂停按 `aria-pressed` 切换且后端 `getAutomationPaused()` 同步 true/false。
+4. **新建群聊、@ 补全、引用回复与复制接力指令** — 弹窗创建「前端实测」（maxHops 3）后切到新群；输入 `@atl` 出现唯一的成员补全选项，选中后变为 `@Atlas `；发送后后端 `mentions=['atlas']`；点「引用回复」出现回复条，发送后后端消息 `replyToId` 正确；点「复制接力指令」写入剪贴板的文本包含 `read_messages`、`send_message` 和群名。
+
+`test/ui/markdown.test.ts`（4/4）：原始 HTML 全部转义；`javascript:` 链接不生成 anchor；标题/列表/强调/安全 http 链接可用；fenced `js` 代码由 highlight.js 高亮且 `<script>` 保持转义，未知语言回退为转义文本；@ 高亮在可见文本生效、不碰行内 code、不双重包裹。
+
+测试用 happy-dom 的 `window.happyDOM.setURL(relay.url + '/')` 形成同源，再以真实 `ws` 客户端转发 WebSocket 并带合法 Origin。配置 `pool:'threads'` 是当前 Windows 沙箱不允许 Vitest 默认 fork 子进程的解决办法；这些是 DOM 行为测试，不是真实浏览器渲染。
+
+### pnpm test:backend — 19/19 通过（约 3.24 s）
+
+命令：`node --test --test-isolation=none --test-concurrency=1 test/core.test.js test/triggers.test.js test/mcp.test.js test/http.test.js test/cli.test.js`。
+
+| 文件 | 通过数 | 覆盖内容 |
+| --- | --- | --- |
+| `test/core.test.js` | 4 | 空库 #大厅 + 两内置身份；`seedDemo` 幂等、三群自然对话/引用/文件路径/熔断系统条、未读；房间创建/改名/校验/Human-only/暂停/复位；消息 reply/artifacts/mention/未读/游标/since_id/搜索/自动登记/错误；v1→v2 旧库迁移（保留 agents/settings、删看板表、建新表、WAL） |
+| `test/triggers.test.js` | 7 | `message.mentioned` Webhook 签名和字段、secret 脱敏/保留/轮换；非 2xx failed 可见且计跳，触发房间熔断与系统消息；CLI 占位符与成功、Human 复位立即清冷却；一条消息 @ 两个 Agent 共享一跳；CLI 非零退出/stderr/超时；全局暂停 paused 不改跳数且不补发；非法 Webhook / 不安全 CLI 程序被拒 |
+| `test/mcp.test.js` | 3 | 官方 MCP 客户端 HTTP：恰好四个 Tools、无 resources（能力缺失，listResources/listResourceTemplates 为空）、说明引导；匿名 list_rooms、缺失身份的 isError `AGENT_ID_REQUIRED`；create_room→send_message→未读→read_messages 自动已读→引用回复→since_id；跨房/不存在错误；stdio 官方客户端经真实 shim；Host/Origin/Content-Type 与旧路由 404 |
+| `test/http.test.js` | 2 | 构建后 SPA 静态资源、CSP；bootstrap 新形状；演示 Seed；REST 新建/编辑/发消息/搜索/暂停/复位；Human 发言解除 Seed 熔断；trigger secret 只出现一次且在 bootstrap 脱敏；全局设置；WebSocket hello、无合法 Origin 被拒、实时 `message.created`；重启后房间/消息/引用/暂停仍在 |
+| `test/cli.test.js` | 3 | 真实 `bin/dusk-agent-relay.js --help`、`--demo --port 0 --data-dir ...` 启动、bootstrap 三群与熔断、SIGTERM 优雅停止、SQLite 落盘；`bin/relay-shim.js` 文件型 stdin/stdout JSON-RPC 四 Tools，身份 `cli-shim` 登记为 `mcp-stdio`；`scripts/agent-demo.mjs` 真实 Atlas/Forge HTTP MCP 流程（建群、@、未读、回复、引用、落盘校验） |
+
+说明：官方 SDK 在无 resources 能力的服务器上调用 `listResources()` / `listResourceTemplates()` 时会打印两行 "server does not advertise resources capability - returning empty list"；这是客户端信息日志，断言的是空列表，不是失败。全量运行中曾出现一次 stdio shim 首次连接瞬断（端口复用时的复用连接）；随后给 shim 的 HTTP 请求加 `Connection: close`，重新执行 `pnpm check` 全绿，并单独重跑过后端套件也全绿。
+
+## 需求对照
+
+| 用户要求 | 实现与证据 |
+| --- | --- |
+| 移除看板/拖拽/优先级/工单流转/新建卡片弹窗，保留 Dusklight、SQLite WAL、WebSocket、顶栏搜索、总闸、接入与触发、@Human、房间熔断 | 旧 `web/{app,api,markdown,styles}.js/css` 已删除，迁移 v2 删 `boards/cards/comments/...`，REST 旧路径返回 404（MCP 测试）；Web UI 是全新 React 组件；房间级熔断与 WS/搜索/总闸有触发、HTTP、UI 测试 |
+| 数据模型三表 + 保留 triggers/logs，Seed #大厅/#代码审查/#架构讨论 自然多轮、引用、文件路径、一条熔断提示 | `src/db/migrations.js` v2；`src/demo.js`；core 测试逐项断言 Seed 对话/引用/artifacts/熔断系统条/未读；架构文档记录字段 |
+| MCP 恰好四个核心 Tools；移除旧工具与旧 resources；descriptions 引导群聊、@、reply_to_id；未读自动推进 | `src/mcp/server.js` 仅 4 个 `registerTool`、无 Resource 注册；MCP 测试断言工具集合、空资源、能力、说明包含 reply_to_id/mention；read_messages 测试未读归零与 read_up_to |
+| 顶栏/左侧群聊+成员/中间消息流/底部 Human @补全+引用+路径+代码高亮/系统事件/搜索/控制台 | React 组件与 `web/src/styles.css`；8 个 Vitest 测试覆盖首屏、成员、未读、搜索跳转、复位、控制台四 Tools、新建群、@ 补全、引用、复制指令、全局暂停、Markdown 转义/高亮、路径渲染相关组件 |
+| 真实类型检查与构建、群聊收发/实时/MCP/搜索/复位测试 | 上述 `pnpm check`：strict tsc、Vite build、Vitest 8/8、node:test 19/19；HTTP/WS 实时事件、MCP HTTP/stdio、搜索/复位/持久化均在真实服务器进程上跑 |
+
+## 没有做的验收（如实记录）
+
+- **没有真实浏览器截图 / 像素级视觉验收**：本环境的无头 Edge/Chromium 路径此前被沙箱 Mojo 错误阻止，Computer Use 授权也超时；本轮没有重试真实浏览器。布局、字体、颜色、滚动、响应式断点只做了 CSS/代码审阅和 happy-dom DOM 行为测试。首次在真实浏览器打开时请人工确认观感。
+- **没有逐个第三方 MCP 宿主实测**：只实测了官方 TypeScript 客户端 v2 的 Streamable HTTP 与 stdio shim（含测试中的真实 shim、真实 HTTP MCP 双身份脚本和 CLI 入口）。Cursor / Claude / Antigravity 等宿主配置不改写，也不在通过项里。
+- **未提供 Tauri / 桌面安装包 / 独立 `relay-shim.exe`**：本地 Node 服务 + 系统浏览器；shim 由 Node 调起。
+- **未做公网安全审计与多用户权限**：设计边界是单用户、本机回环信任模型；身份是自报。测试覆盖 Host/Origin/CSP/请求体大小/CLI 安全校验/XSS 转义，但不代表对外网暴露时安全。
+- **未做真实模型 / 外部 Agent 的端到端测试**：自动唤醒用本地 CLI fixtures（node.exe）和本地 HTTP 接收器验证；没有调用任何模型 API 或联网。
+- **已知限制**：queued 日志在进程重启后不会自动重派（无持久任务队列）；FTS 是 trigram + LIKE 回退，非语义搜索；浏览器端只有单页无路由，静态目录无未知路径 SPA 回退。
+
+## 手工冒烟补充（不计入上面统计）
+
+开发过程中还在内存/临时 DB 上运行过：种子三房 6/5/5 条消息、未读数、Human 在 architecture 发消息后 `hop_count 0 / paused false`、Forge `unread_only` 读到 @ 后再次为空、Webhook/CLI 成功与失败等；这些都已沉淀为上面的正式测试。未留下运行中的后台服务或测试数据。
+
+相关文档：[README.md](../README.md)、[ARCHITECTURE.md](ARCHITECTURE.md)、[MCP.md](MCP.md)。

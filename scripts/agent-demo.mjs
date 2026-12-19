@@ -1,86 +1,92 @@
 #!/usr/bin/env node
+import process from 'node:process';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 
-const base = process.env.DUSK_RELAY_URL || 'http://127.0.0.1:17420';
+const baseUrl = process.env.DUSK_RELAY_URL || 'http://127.0.0.1:17420';
 
 function unwrap(result) {
-  if (result.isError) {
+  if (result?.isError) {
     const payload = result.structuredContent || JSON.parse(result.content?.find((item) => item.type === 'text')?.text || '{}');
-    throw new Error(payload.error?.message || 'MCP 工具返回错误');
+    throw new Error(payload.error?.message || 'MCP tool call failed');
   }
-  return result.structuredContent || JSON.parse(result.content?.find((item) => item.type === 'text')?.text || 'null');
+  if (result?.structuredContent) return result.structuredContent;
+  const text = result?.content?.find((item) => item.type === 'text')?.text;
+  return text ? JSON.parse(text) : null;
 }
 
-async function connect(agentId) {
-  const transport = new StreamableHTTPClientTransport(new URL(base + '/mcp'), {
-    requestInit: { headers: { 'X-Agent-Id': agentId } },
+async function connect(agentId, clientName) {
+  const transport = new StreamableHTTPClientTransport(new URL(baseUrl + '/mcp'), {
+    requestInit: { headers: { 'X-Agent-Id': agentId, 'X-Agent-Client': 'mcp-http' } },
   });
-  const client = new Client({ name: 'dusk-relay-demo-' + agentId, version: '0.1.0' });
+  const client = new Client({ name: clientName, version: '1.0.0' });
   await client.connect(transport);
   return { client, transport };
 }
 
-const boot = await (await fetch(base + '/api/bootstrap')).json();
-if (!boot.boards.length) {
-  console.error('还没有看板。先在浏览器打开 ' + base + '，点「载入演示看板」，再运行这个脚本。');
-  process.exit(1);
+async function main() {
+  const bootstrap = await (await fetch(baseUrl + '/api/bootstrap')).json();
+  console.log('DuskAgentRelay 群聊实测：' + bootstrap.app.name + ' v' + bootstrap.app.version + ' @ ' + baseUrl);
+
+  const atlas = await connect('atlas', 'atlas-chat-demo');
+  const forge = await connect('forge', 'forge-chat-demo');
+  try {
+    const roomName = 'Agent 实测 ' + new Date().toISOString().slice(11, 19);
+    const created = unwrap(await atlas.client.callTool({
+      name: 'create_room',
+      arguments: { name: roomName, topic: 'Atlas 和 Forge 通过真实 HTTP MCP 做一次群聊接力。' },
+    }));
+    const roomId = created.room.room_id;
+    console.log('Atlas 通过 HTTP MCP 创建群聊 #' + created.room.name + '（' + roomId + '）');
+
+    const sent = unwrap(await atlas.client.callTool({
+      name: 'send_message',
+      arguments: {
+        room_id: roomId,
+        content_md: '**@Forge** 请用 read_messages 读一下这间群聊，再带上 reply_to_id 回复我；我们要验证真实 MCP 的未读、引用和实时消息。',
+        mentions: ['forge'],
+        artifacts: ['scripts/agent-demo.mjs'],
+      },
+    }));
+    const firstMessageId = sent.message.message_id;
+    console.log('Atlas 发出消息 #' + firstMessageId + '，并 @Forge');
+
+    const forgeRooms = unwrap(await forge.client.callTool({ name: 'list_rooms', arguments: {} }));
+    const roomForForge = forgeRooms.rooms.find((room) => room.room_id === roomId);
+    if (!roomForForge || roomForForge.unread_count < 1) throw new Error('Forge 没有看到新群聊的未读');
+    console.log('Forge 用另一个身份看到未读：' + roomForForge.unread_count + ' 条，' + forgeRooms.rooms.length + ' 个群聊');
+
+    const unread = unwrap(await forge.client.callTool({ name: 'read_messages', arguments: { unread_only: true, limit: 20 } }));
+    const incoming = unread.messages.find((message) => message.message_id === firstMessageId);
+    if (!incoming) throw new Error('read_messages(unread_only) 没有返回 @Forge 的消息');
+    console.log('Forge 读到 @ 自己的未读：#' + incoming.message_id + ' ' + incoming.author_name + '：' + incoming.content_md.slice(0, 22) + '…');
+
+    const reply = unwrap(await forge.client.callTool({
+      name: 'send_message',
+      arguments: {
+        room_id: roomId,
+        reply_to_id: firstMessageId,
+        mentions: ['atlas'],
+        content_md: '**@Atlas** 收到，已经读完上下文。带 reply_to_id 的群聊回复保持了引用，不用把上下文搬来搬去。',
+      },
+    }));
+    console.log('Forge 发出带引用的回复 #' + reply.message.message_id + '（reply_to_id=' + firstMessageId + '）');
+
+    const after = unwrap(await atlas.client.callTool({ name: 'read_messages', arguments: { room_id: roomId, since_id: firstMessageId, limit: 20 } }));
+    const seenReply = after.messages.find((message) => message.message_id === reply.message.message_id);
+    if (!seenReply || seenReply.reply_to?.message_id !== firstMessageId) throw new Error('Atlas 没读到带引用的回复');
+    console.log('Atlas 读到了 Forge 的引用回复：' + seenReply.content_md.slice(0, 26) + '…');
+
+    const finalMessages = await (await fetch(baseUrl + '/api/rooms/' + encodeURIComponent(roomId) + '/messages?limit=50')).json();
+    const replyOnDisk = finalMessages.messages.find((message) => message.id === reply.message.message_id);
+    if (!replyOnDisk || replyOnDisk.replyTo?.id !== firstMessageId || finalMessages.messages.length < 2) throw new Error('群聊消息没有正确落盘');
+    console.log('完成。群聊里现有 ' + finalMessages.messages.length + ' 条消息，引用和 @ 均已写进本地 SQLite。');
+  } finally {
+    await atlas.client.close().catch(() => {});
+    await forge.client.close().catch(() => {});
+  }
 }
-const board = boot.boards.find((item) => item.name.includes('首发接力')) || boot.boards[0];
-console.log('DuskAgentRelay:', base);
-console.log('目标看板:', board.name);
 
-const atlas = await connect('atlas');
-const forge = await connect('forge');
-try {
-  console.log('\n[1] Atlas 通过 HTTP MCP 建卡并拆解…');
-  const created = unwrap(await atlas.client.callTool({
-    name: 'create_card',
-    arguments: {
-      board_id: board.id,
-      title: 'Agent 实测交接 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false }),
-      description_md: '由 `scripts/agent-demo.mjs` 发起。\n\n- Atlas 写清交接点\n- Forge 用另一个 MCP 身份读卡并收尾\n- 全程不需要手工模拟 JSON-RPC',
-      assignee_id: 'atlas',
-      priority: 'high',
-    },
-  }));
-  const cardId = created.card.id;
-  unwrap(await atlas.client.callTool({ name: 'get_card', arguments: { card_id: cardId } }));
-  unwrap(await atlas.client.callTool({
-    name: 'add_comment',
-    arguments: {
-      card_id: cardId,
-      content_md: '拆解完成：请 Forge 核对时间线、提及和文件引用，再把卡片收尾。',
-      mentions: ['forge'],
-      artifacts: ['docs/MCP.md'],
-    },
-  }));
-  unwrap(await atlas.client.callTool({ name: 'update_card', arguments: { card_id: cardId, column_id: 'in_progress' } }));
-  unwrap(await atlas.client.callTool({
-    name: 'update_card',
-    arguments: { card_id: cardId, column_id: 'handoff', assignee_id: 'forge', priority: 'high' },
-  }));
-  console.log('    卡片 #' + cardId + ' 已交接给 Forge');
-
-  console.log('[2] Forge 用另一个身份读收件箱和完整时间线…');
-  const inbox = unwrap(await forge.client.callTool({ name: 'board_inbox', arguments: { board_id: board.id } }));
-  const inInbox = inbox.cards.some((card) => card.id === cardId);
-  if (!inInbox) throw new Error('Forge 的 board_inbox 里没有收到刚交接的卡片');
-  const full = unwrap(await forge.client.callTool({ name: 'get_card', arguments: { card_id: cardId } }));
-  console.log('    收到 ' + full.comments.length + ' 条留言，未读提及已清零；文件引用：' + full.comments.flatMap((item) => item.artifacts || []).join(', '));
-
-  unwrap(await forge.client.callTool({
-    name: 'add_comment',
-    arguments: { card_id: cardId, content_md: 'Forge 已接手并验证：HTTP MCP 的时间线、提及与资源读取都正常，准备收尾。' },
-  }));
-  unwrap(await forge.client.callTool({ name: 'update_card', arguments: { card_id: cardId, column_id: 'in_progress' } }));
-  unwrap(await forge.client.callTool({ name: 'update_card', arguments: { card_id: cardId, column_id: 'handoff' } }));
-  unwrap(await forge.client.callTool({ name: 'update_card', arguments: { card_id: cardId, column_id: 'done' } }));
-
-  const resource = await forge.client.readResource({ uri: 'relay://cards/' + cardId });
-  const resourceCard = JSON.parse(resource.contents[0].text).card;
-  console.log('[3] Forge 收尾：列 = ' + resourceCard.columnId + '，hop_count = ' + resourceCard.hopCount + '，已读资源 relay://cards/' + cardId);
-  console.log('\n完成。打开 ' + base + ' 可以看到卡片 #' + cardId + ' 已在「已完成」列。');
-} finally {
-  await atlas.client.close().catch(() => {});
-  await forge.client.close().catch(() => {});
-}
+main().catch((error) => {
+  console.error('群聊实测失败：' + (error?.message || String(error)));
+  process.exitCode = 1;
+});

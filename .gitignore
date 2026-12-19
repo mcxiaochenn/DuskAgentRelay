@@ -16,3 +16,6 @@ out/
 *.tmp
 .DS_Store
 Thumbs.db
+
+# Vite production build (run pnpm build)
+dist/

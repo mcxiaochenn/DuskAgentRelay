@@ -26,11 +26,14 @@ function spawnWithFiles(args, { cwd = PROJECT_ROOT, input = '', env = process.en
   return { child, exit, dir, outPath, errPath };
 }
 
-test('CLI launcher: --help, --demo startup on an ephemeral port, graceful stop and data persisted', { timeout: 30000 }, async () => {
+test('CLI launcher: --help, --demo starts the chat on an ephemeral port, stops gracefully and persists data', { timeout: 30000 }, async () => {
   const help = spawnWithFiles(['bin/dusk-agent-relay.js', '--help']);
   const helpExit = await help.exit;
   assert.equal(helpExit.code, 0);
-  assert.match(fs.readFileSync(help.outPath, 'utf8'), /--demo/);
+  const helpText = fs.readFileSync(help.outPath, 'utf8');
+  assert.match(helpText, /--demo/);
+  assert.match(helpText, /群聊/);
+  assert.match(helpText, /0\.2\.0/);
   fs.rmSync(help.dir, { recursive: true, force: true });
 
   fs.mkdirSync(path.join(PROJECT_ROOT, '.data'), { recursive: true });
@@ -46,10 +49,15 @@ test('CLI launcher: --help, --demo startup on an ephemeral port, graceful stop a
     }, { timeoutMs: 8000 });
     const health = await (await fetch(url + '/api/health')).json();
     assert.equal(health.ok, true);
+    assert.equal(health.version, '0.2.0');
     const boot = await (await fetch(url + '/api/bootstrap')).json();
-    assert.equal(boot.boards.length, 1);
-    assert.equal(boot.cards.length, 5);
+    assert.deepEqual(boot.rooms.map((room) => room.id), ['general', 'code-review', 'architecture']);
+    assert.equal(boot.rooms.find((room) => room.id === 'architecture').paused, true);
+    assert.equal(boot.rooms.find((room) => room.id === 'general').unreadCount, 1);
     assert.ok(boot.app.shimEntryPath.endsWith('relay-shim.js'));
+    assert.equal(boot.triggers.length, 2);
+    const page = await (await fetch(url + '/')).text();
+    assert.match(page, /DuskAgentRelay/);
     run.child.kill('SIGTERM');
     const stopTimer = setTimeout(() => { throw new Error('CLI stop timeout'); }, 8000); stopTimer.unref?.();
     const stopped = await run.exit;
@@ -64,29 +72,27 @@ test('CLI launcher: --help, --demo startup on an ephemeral port, graceful stop a
   }
 });
 
-test('CLI shim entrypoint: file-backed stdin/stdout JSON-RPC reaches real tools and identifies as mcp-stdio', { timeout: 30000 }, async (t) => {
+test('CLI shim entrypoint: file-backed JSON-RPC sees four chat tools and identifies as mcp-stdio', { timeout: 30000 }, async (t) => {
   const env = await withRelay();
   t.after(() => env.cleanup());
-  env.relay.hub.createBoard('human', { name: 'Shim bin board', workspacePath: PROJECT_ROOT });
   const messages = [
     { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'cli-shim-test', version: '1.0.0' } } },
     { jsonrpc: '2.0', method: 'notifications/initialized' },
     { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
-    { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'board_inbox', arguments: {} } },
+    { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'list_rooms', arguments: {} } },
   ];
   const run = spawnWithFiles(['bin/relay-shim.js', '--agent', 'cli-shim', '--url', env.relay.url + '/mcp'], {
     input: messages.map((message) => JSON.stringify(message)).join('\n') + '\n',
   });
   try {
-    const shimTimer = setTimeout(() => { throw new Error('shim exit timeout'); }, 8000); shimTimer.unref?.();
     const exit = await run.exit;
-    clearTimeout(shimTimer);
     assert.equal(exit.code, 0, fs.readFileSync(run.errPath, 'utf8'));
     const lines = fs.readFileSync(run.outPath, 'utf8').split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
     const byId = new Map(lines.filter((line) => line.id !== undefined).map((line) => [line.id, line]));
     assert.equal(byId.get(1).result.serverInfo.name, 'DuskAgentRelay');
-    assert.equal(byId.get(2).result.tools.length, 5);
-    assert.equal(byId.get(3).result.structuredContent.agentId, 'cli-shim');
+    assert.deepEqual(byId.get(2).result.tools.map((tool) => tool.name).sort(), ['create_room', 'list_rooms', 'read_messages', 'send_message']);
+    assert.equal(byId.get(3).result.structuredContent.actor_id, 'cli-shim');
+    assert.equal(byId.get(3).result.structuredContent.rooms[0].room_id, 'general');
     const agent = env.relay.hub.listAgents().find((item) => item.id === 'cli-shim');
     assert.equal(agent.clientType, 'mcp-stdio');
     assert.equal(lines.some((line) => line.method === 'notifications/initialized'), false, 'notifications do not produce reply objects');
@@ -95,26 +101,27 @@ test('CLI shim entrypoint: file-backed stdin/stdout JSON-RPC reaches real tools 
   }
 });
 
-test('demo script: Atlas and Forge complete a real HTTP MCP handoff', { timeout: 30000 }, async (t) => {
+test('demo script: Atlas and Forge complete a real HTTP MCP room conversation', { timeout: 30000 }, async (t) => {
   const env = await withRelay({ demo: true });
   t.after(() => env.cleanup());
   const run = spawnWithFiles(['scripts/agent-demo.mjs'], { env: { ...process.env, DUSK_RELAY_URL: env.relay.url } });
   try {
-    const timer = setTimeout(() => { throw new Error('agent-demo timeout'); }, 8000); timer.unref?.();
     const exit = await run.exit;
-    clearTimeout(timer);
     assert.equal(exit.code, 0, fs.readFileSync(run.errPath, 'utf8'));
     const out = fs.readFileSync(run.outPath, 'utf8');
-    assert.match(out, /Atlas 通过 HTTP MCP 建卡/);
-    assert.match(out, /Forge 用另一个身份读收件箱/);
+    assert.match(out, /Atlas 通过 HTTP MCP 创建群聊/);
+    assert.match(out, /Forge 用另一个身份看到未读/);
+    assert.match(out, /Atlas 读到了 Forge 的引用回复/);
     assert.match(out, /完成。/);
-    const created = env.relay.hub.listCards().find((card) => card.title.startsWith('Agent 实测交接 '));
-    assert.ok(created);
-    const detail = env.relay.hub.getCard(created.id);
-    assert.equal(detail.card.columnId, 'done');
-    assert.equal(detail.card.assigneeId, 'forge');
-    assert.ok(detail.comments.some((comment) => comment.authorId === 'atlas' && comment.mentions.includes('forge')));
-    assert.ok(detail.comments.some((comment) => comment.authorId === 'forge'));
+    const created = env.relay.hub.listRooms().find((room) => room.name.startsWith('Agent 实测 '));
+    assert.ok(created, 'demo should create a real new room via MCP');
+    const messages = env.relay.hub.listMessages(created.id).messages;
+    assert.equal(messages.length, 2);
+    assert.equal(messages[0].authorId, 'atlas');
+    assert.ok(messages[0].mentions.includes('forge'));
+    assert.equal(messages[1].authorId, 'forge');
+    assert.equal(messages[1].replyToId, messages[0].id);
+    assert.ok(messages[1].mentions.includes('atlas'));
   } finally {
     fs.rmSync(run.dir, { recursive: true, force: true });
   }

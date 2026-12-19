@@ -15,13 +15,13 @@ export function createTestHub({ clock = () => new Date(), rootDir = PROJECT_ROOT
   return { db, hub, engine };
 }
 
-export function createBoardWithAgents(ctx, agentIds = ['architect', 'builder']) {
-  const board = ctx.hub.createBoard('human', { name: 'Test board', workspacePath: PROJECT_ROOT });
+/** Register named test Agents and make sure each has a (manual) trigger row. */
+export function addTestAgents(ctx, agentIds = ['architect', 'builder']) {
   for (const id of agentIds) {
     ctx.hub.registerAgent(id, { clientType: 'mcp-http' });
-    ctx.hub.updateAgent('human', id, { name: id[0].toUpperCase() + id.slice(1) });
+    ctx.hub.updateAgent('human', id, { name: id[0].toUpperCase() + id.slice(1), role: 'Test Agent' });
   }
-  return board;
+  return agentIds;
 }
 
 export async function withRelay(options = {}) {

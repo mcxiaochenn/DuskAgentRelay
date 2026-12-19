@@ -6,7 +6,7 @@ import { WebSocketServer } from 'ws';
 import { APP_NAME, APP_VERSION, HUMAN_ID, LIMITS } from '../constants.js';
 import { seedDemo } from '../demo.js';
 import { createMcpGateway } from '../mcp/server.js';
-import { AppError, parseCardId } from '../util.js';
+import { AppError } from '../util.js';
 import { isAllowedHost, isAllowedOrigin, setCommonHeaders, setStaticHeaders } from './security.js';
 
 const MIME = {
@@ -79,7 +79,7 @@ async function readJsonBody(req, maxBytes = LIMITS.jsonBodyBytes) {
   }
 }
 
-export function createRelayHttpServer({ hub, engine, rootDir, dataDir, webDir = path.join(rootDir, 'web'), logger = console, port = 17420, host = '127.0.0.1' }) {
+export function createRelayHttpServer({ hub, engine, rootDir, dataDir, webDir = path.join(rootDir, 'dist'), logger = console, port = 17420, host = '127.0.0.1' }) {
   let actualPort = port;
   const mcpGateway = createMcpGateway(hub, { logger });
   const shimEntryPath = path.join(rootDir, 'bin', 'relay-shim.js');
@@ -87,7 +87,6 @@ export function createRelayHttpServer({ hub, engine, rootDir, dataDir, webDir = 
   const webRoot = path.resolve(webDir);
 
   function bootstrap() {
-    const boards = hub.listBoards();
     return {
       app: {
         name: APP_NAME,
@@ -100,19 +99,21 @@ export function createRelayHttpServer({ hub, engine, rootDir, dataDir, webDir = 
         shimEntryPath,
         shimCommandPath,
       },
-      boards,
+      rooms: hub.listRooms({ agentId: HUMAN_ID }),
       agents: hub.listAgents(),
-      cards: hub.listCards(),
       triggers: hub.listTriggers(),
       logs: hub.listLogs({ limit: 100 }),
       settings: { automationPaused: hub.getAutomationPaused() },
     };
   }
 
+  function roomIdFromMatch(raw) {
+    try { return decodeURIComponent(raw); } catch { return raw; }
+  }
+
   async function routeApi(req, res, url) {
     const method = req.method || 'GET';
     const pathname = url.pathname;
-    let result;
     if (method === 'GET' && pathname === '/api/health') {
       return sendJson(res, 200, { ok: true, name: APP_NAME, version: APP_VERSION, time: hub.now() });
     }
@@ -120,37 +121,54 @@ export function createRelayHttpServer({ hub, engine, rootDir, dataDir, webDir = 
       return sendJson(res, 200, bootstrap());
     }
     if (method === 'POST' && pathname === '/api/demo/seed') {
-      const body = await readJsonBody(req);
-      void body;
+      await readJsonBody(req);
       return sendJson(res, 200, { seeded: seedDemo(hub) });
     }
-    if (method === 'POST' && pathname === '/api/boards') {
-      const body = await readJsonBody(req);
-      return sendJson(res, 201, { board: hub.createBoard(HUMAN_ID, body) });
+    if (method === 'GET' && pathname === '/api/rooms') {
+      return sendJson(res, 200, { rooms: hub.listRooms({ agentId: HUMAN_ID }) });
     }
-    const cardMatch = pathname.match(/^\/api\/cards\/(\d+)$/);
-    if (cardMatch) {
-      const cardId = parseCardId(cardMatch[1]);
-      if (method === 'GET') return sendJson(res, 200, hub.getCard(cardId, { actorId: HUMAN_ID, markRead: false }));
-      if (method === 'PATCH') {
+    if (method === 'POST' && pathname === '/api/rooms') {
+      const body = await readJsonBody(req);
+      return sendJson(res, 201, { room: hub.createRoom(HUMAN_ID, body) });
+    }
+    const messagesMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/messages$/);
+    if (messagesMatch) {
+      const roomId = roomIdFromMatch(messagesMatch[1]);
+      if (method === 'GET') {
+        const sinceId = Number(url.searchParams.get('sinceId') ?? 0);
+        const limit = Number(url.searchParams.get('limit') ?? 100);
+        return sendJson(res, 200, hub.listMessages(roomId, { sinceId, limit }));
+      }
+      if (method === 'POST') {
         const body = await readJsonBody(req);
-        return sendJson(res, 200, hub.updateCard(HUMAN_ID, cardId, body));
+        return sendJson(res, 201, hub.sendMessage(HUMAN_ID, roomId, body));
       }
       throw new AppError('不支持的请求方法', { code: 'METHOD_NOT_ALLOWED', status: 405 });
     }
-    if (method === 'POST' && pathname === '/api/cards') {
+    const readMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/read$/);
+    if (readMatch && method === 'POST') {
       const body = await readJsonBody(req);
-      return sendJson(res, 201, hub.createCard(HUMAN_ID, body));
+      return sendJson(res, 200, hub.markRoomRead(HUMAN_ID, roomIdFromMatch(readMatch[1]), body.upToId ?? null));
     }
-    const commentMatch = pathname.match(/^\/api\/cards\/(\d+)\/comments$/);
-    if (commentMatch && method === 'POST') {
-      const body = await readJsonBody(req);
-      return sendJson(res, 201, hub.addComment(HUMAN_ID, parseCardId(commentMatch[1]), body));
-    }
-    const resetMatch = pathname.match(/^\/api\/cards\/(\d+)\/reset$/);
+    const resetMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/reset-breaker$/);
     if (resetMatch && method === 'POST') {
       await readJsonBody(req);
-      return sendJson(res, 200, hub.resetCard(HUMAN_ID, parseCardId(resetMatch[1])));
+      return sendJson(res, 200, { room: hub.resetRoomBreaker(HUMAN_ID, roomIdFromMatch(resetMatch[1])) });
+    }
+    const pauseMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/pause$/);
+    if (pauseMatch && method === 'POST') {
+      await readJsonBody(req);
+      return sendJson(res, 200, { room: hub.pauseRoom(HUMAN_ID, roomIdFromMatch(pauseMatch[1])) });
+    }
+    const roomMatch = pathname.match(/^\/api\/rooms\/([^/]+)$/);
+    if (roomMatch) {
+      const roomId = roomIdFromMatch(roomMatch[1]);
+      if (method === 'GET') return sendJson(res, 200, { room: hub.getRoom(roomId) });
+      if (method === 'PATCH') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, { room: hub.updateRoom(HUMAN_ID, roomId, body) });
+      }
+      throw new AppError('不支持的请求方法', { code: 'METHOD_NOT_ALLOWED', status: 405 });
     }
     const agentMatch = pathname.match(/^\/api\/agents\/([a-z0-9_-]+)$/);
     if (agentMatch && method === 'PATCH') {
@@ -172,10 +190,10 @@ export function createRelayHttpServer({ hub, engine, rootDir, dataDir, webDir = 
     }
     if (method === 'GET' && pathname === '/api/logs') {
       const raw = Number(url.searchParams.get('limit') ?? 100);
-      return sendJson(res, 200, { logs: hub.listLogs({ limit: Number.isInteger(raw) ? raw : 100 }) });
+      const roomId = url.searchParams.get('roomId') || null;
+      return sendJson(res, 200, { logs: hub.listLogs({ limit: Number.isInteger(raw) ? raw : 100, roomId }) });
     }
-    result = { error: { code: 'NOT_FOUND', message: 'API 路由不存在' } };
-    return sendJson(res, 404, result);
+    return sendJson(res, 404, { error: { code: 'NOT_FOUND', message: 'API 路由不存在' } });
   }
 
   function serveStatic(req, res, url) {

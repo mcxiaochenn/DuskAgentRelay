@@ -52,11 +52,10 @@ export function validateTriggerConfig(input, existingConfig = {}) {
     throw new AppError('mode 只能是 manual、cli 或 webhook', { code: 'TRIGGER_CONFIG_INVALID' });
   }
   const cooldownSec = cleanInt(input.cooldownSec, 'cooldownSec', { min: 0, max: 3600, fallback: 30 });
-  const maxHops = cleanInt(input.maxHops, 'maxHops', { min: 1, max: 100, fallback: 5 });
   const enabled = mode === 'manual' ? false : Boolean(input.enabled);
 
   if (mode === 'manual') {
-    return { mode, enabled: false, cooldownSec, maxHops, config: {} };
+    return { mode, enabled: false, cooldownSec, config: {} };
   }
 
   if (mode === 'cli') {
@@ -78,7 +77,7 @@ export function validateTriggerConfig(input, existingConfig = {}) {
     }
     const cwd = validateAbsoluteExisting(raw.cwd, 'config.cwd');
     return {
-      mode, enabled, cooldownSec, maxHops,
+      mode, enabled, cooldownSec,
       config: { program, args: [...args], cwd, timeoutSec: validateTimeout(raw.timeoutSec) },
     };
   }
@@ -103,7 +102,7 @@ export function validateTriggerConfig(input, existingConfig = {}) {
     secret = raw.rotateSecret ? newWebhookSecret() : (previous || newWebhookSecret());
   }
   const config = { url: url.toString(), timeoutSec: validateTimeout(raw.timeoutSec), secret };
-  return { mode, enabled, cooldownSec, maxHops, config };
+  return { mode, enabled, cooldownSec, config };
 }
 
 export function redactTrigger(row) {
@@ -117,7 +116,6 @@ export function redactTrigger(row) {
     mode: row.mode,
     enabled: Boolean(row.enabled),
     cooldownSec: row.cooldown_sec,
-    maxHops: row.max_hops,
     config: redactedConfig,
     hasSecret,
   };
